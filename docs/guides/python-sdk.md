@@ -119,6 +119,59 @@ print(result.run_id, result.scores)
 a bool, a number, a `Score`, or `(value, passed, reason)`. Its version defaults to a hash of its source,
 so editing a judge prompt inside the function changes the version recorded with every score.
 
+## Prompts
+
+```python
+import vigily
+
+p = vigily.prompts.push(
+    "support/answer",
+    template=[
+        {"role": "system", "content": "You answer questions about {{product}}."},
+        {"placeholder": "history"},
+        {"role": "user", "content": "{{question}}"},
+    ],
+    model="example-model",
+    params={"temperature": 0.2},
+    commit_message="Shorter answers",
+    labels=["staging"],
+)
+p.version, p.created  # 8, True; False when the content equals the newest version
+p = vigily.prompts.get("support/answer")  # production, else the newest version
+p = vigily.prompts.get("support/answer", version=7)  # or label="staging", label="latest"
+messages = p.compile(product="the example app", question="How do I sign in?", history=[])
+vigily.prompts.label("support/answer", 8, "production")
+```
+
+The [prompt registry](http-api.md#prompts) keeps immutable versions of each prompt and labels
+that move between them. A `text` prompt's template is a string; a `chat` prompt's is a list of
+messages and placeholders. `compile(**values)` (also `format`) fills in every `{{variable}}` and
+returns a string or a list of messages; each placeholder takes a list of messages, and a missing
+value raises `ValueError` naming it. `vigily.prompts.variables(template)` lists a template's
+variables by the rules the engine uses.
+
+`get` fetches a version once per process, since versions never change. A lookup by label (or
+without a version) asks the engine each time; `cache_ttl=60` accepts an answer up to 60 seconds old.
+Pushing and labelling need the `ingest` scope, reading needs `read`.
+
+**Linking.** Runs, eval runs and spans record the version they used, and the prompt's links
+(`GET /api/v1/prompts/{name}/links`) count them per version:
+
+```python
+result = vigily.evaluate(ds, target, evaluators, prompt=p)  # or "support/answer@8", "...@staging"
+result.prompt  # "support/answer@8"
+run.link_prompt("support/answer@production")  # any other run
+with vigily.trace("answer", kind="llm", prompt=p) as span:  # or span.set_prompt(p)
+    ...
+```
+
+`evaluate(prompt=...)` and `run.link_prompt(...)` resolve a label or a bare name before the run
+starts and record `__prompt__ = {name, version, content_hash}`, a reserved parameter that
+`run.params` leaves out. Eval runs that share an experiment, a dataset and a prompt name form a
+**prompt suite**, whatever their `target_ref` says, so runs of successive versions stay comparable
+even when the target reference names the version. A span takes a version, not a label
+(`"support/answer@8"` or a `PromptVersion`): tracing never waits for the engine.
+
 ## Traces
 
 `vigily.trace(...)` records LLM traces (nested spans with model, token usage and cost) and sends

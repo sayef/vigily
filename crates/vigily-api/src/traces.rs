@@ -226,6 +226,11 @@ pub struct SpanIn {
     pub output: Option<Value>,
     #[serde(default)]
     pub usage: Option<Usage>,
+    /// The prompt version the span used. The engine also reads it from the span's attributes
+    /// (`vigily.prompt.name` and `vigily.prompt.version`, or Langfuse's names; see
+    /// [`crate::prompts::SPAN_ATTRIBUTES`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<crate::prompts::PromptRef>,
 }
 
 /// A stored span.
@@ -273,6 +278,10 @@ pub struct Span {
     /// `metadata` mode).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub dropped_attributes: u32,
+    /// The prompt version the span used, kept in every payload mode (a prompt name is an
+    /// identifier, not free text).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<crate::prompts::PromptRef>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -314,6 +323,10 @@ pub struct TraceSummary {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mixed_currency: bool,
     pub models: Vec<String>,
+    /// The distinct prompt versions its spans used, in order of first use (at most
+    /// [`crate::prompts::MAX_TRACE_PROMPTS`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prompts: Vec<crate::prompts::PromptRef>,
     /// The payload mode of the latest batch.
     pub payloads: PayloadMode,
     /// The number of span chunks (`tspan/<id>/<n>`).

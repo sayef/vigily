@@ -30,7 +30,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
-from vigily import Run, __version__, _config, _jsonable, _sender, tracing
+from vigily import Run, __version__, _config, _jsonable, _sender, prompts, tracing
 from vigily.datasets import Dataset, Item
 from vigily.evaluators import Evaluator, Score
 
@@ -51,6 +51,8 @@ class EvalResult:
     scores: dict[str, float] = field(default_factory=dict)
     #: Ids of items that failed at least one evaluator.
     failures: list[str] = field(default_factory=list)
+    #: The prompt version the run evaluated (``name@version``), when ``prompt`` was given.
+    prompt: str | None = None
 
 
 def _now_us() -> int:
@@ -71,6 +73,7 @@ def evaluate(
     pass_item: bool = False,
     created_at: float | None = None,
     repo: str | None = None,
+    prompt: Any = None,
 ) -> EvalResult:
     """Calls ``target`` on every item of ``dataset``, scores each output with every evaluator, and
     records everything in a new eval run.
@@ -79,7 +82,11 @@ def evaluate(
     exception counts as an error for that item and fails its scores. ``features`` records input
     features for data-drift monitoring: a function of an item, or an iterable of feature dicts
     (for example, a sample of the day's production requests). ``created_at`` (Unix
-    seconds) backdates the run when importing historical results.
+    seconds) backdates the run when importing historical results. ``prompt`` records the prompt
+    version the target uses: a :class:`~vigily.prompts.PromptVersion`, ``"name@3"``,
+    ``"name@staging"`` or ``"name"`` (``production``, else the newest version), resolved before
+    the run starts. The run then belongs to the prompt suite of its experiment, dataset and prompt
+    name, whatever ``target_ref`` says.
     """
     evaluators = list(evaluators)
     if not evaluators:
@@ -87,6 +94,7 @@ def evaluate(
     names = [e.name for e in evaluators]
     if len(set(names)) != len(names):
         raise ValueError(f"evaluator names must be unique: {names}")
+    linked = None if prompt is None else prompts.resolve(prompt, repo=repo)
     if name is None:
         # "<model> <date>": readable in lists, unique enough for nightly runs.
         label = target_ref if isinstance(target_ref, str) else None
@@ -114,6 +122,8 @@ def evaluate(
         "evaluators": [e.describe() for e in evaluators],
         "vigily": __version__,
     }
+    if linked is not None:
+        run["__prompt__"] = linked._link()
     items = dataset.items
     base_time = created_at
 
@@ -214,7 +224,16 @@ def evaluate(
         raise
     # Other processes see the finished run once this returns (or it is in the spool).
     _sender.flush_connection(run._conn, _config.exit_timeout())
-    return EvalResult(run.id, dataset.name, dataset.version, n, errors, means, failures)
+    return EvalResult(
+        run.id,
+        dataset.name,
+        dataset.version,
+        n,
+        errors,
+        means,
+        failures,
+        None if linked is None else linked.ref,
+    )
 
 
 def log_features(run: Run, rows: Iterable[Mapping[str, Any]]) -> None:

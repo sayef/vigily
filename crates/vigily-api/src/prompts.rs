@@ -16,6 +16,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::model::RunStatus;
+
 /// The label `GET prompts/{name}` resolves when neither a version nor a label is asked for.
 pub const DEFAULT_LABEL: &str = "production";
 
@@ -513,6 +515,164 @@ pub struct PromptDeleted {
     pub name: String,
     /// How many versions were deleted.
     pub versions: u32,
+}
+
+/// The reserved run parameter that links a run (an eval run, or any run through
+/// `run.link_prompt`) to the prompt version it used: [`PromptLink`].
+pub const PROMPT_PARAM: &str = "__prompt__";
+
+/// Span attributes naming the prompt a span used, by family: vigily's own, then the names
+/// Langfuse's OpenTelemetry instrumentation sets. The first family with both a name and a
+/// version wins.
+pub const SPAN_ATTRIBUTES: [(&str, &str); 3] = [
+    ("vigily.prompt.name", "vigily.prompt.version"),
+    (
+        "langfuse.observation.prompt.name",
+        "langfuse.observation.prompt.version",
+    ),
+    ("langfuse.prompt.name", "langfuse.prompt.version"),
+];
+
+/// The most distinct prompt versions a trace summary lists.
+pub const MAX_TRACE_PROMPTS: usize = 8;
+
+/// A prompt version, by name and number.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct PromptRef {
+    pub name: String,
+    pub version: u32,
+}
+
+impl PromptRef {
+    /// The prompt a span's attributes name (see [`SPAN_ATTRIBUTES`]), with the two keys it was
+    /// read from. The version may be a number or a string of digits; a name that is not a valid
+    /// prompt name, or a version below 1, names nothing.
+    pub fn from_attributes(attrs: &Map<String, Value>) -> Option<(PromptRef, [&'static str; 2])> {
+        SPAN_ATTRIBUTES.iter().find_map(|(n, v)| {
+            let name = attrs.get(*n)?.as_str()?.trim();
+            let version = match attrs.get(*v)? {
+                Value::Number(x) => u32::try_from(x.as_u64()?).ok()?,
+                Value::String(s) => s.trim().parse().ok()?,
+                _ => return None,
+            };
+            (version >= 1 && check_name(name).is_ok()).then(|| {
+                (
+                    PromptRef {
+                        name: name.to_string(),
+                        version,
+                    },
+                    [*n, *v],
+                )
+            })
+        })
+    }
+
+    /// Checks the name and the version (from 1).
+    pub fn check(&self) -> Result<(), String> {
+        check_name(&self.name)?;
+        if self.version == 0 {
+            return Err("prompt versions start at 1".into());
+        }
+        Ok(())
+    }
+}
+
+impl std::fmt::Display for PromptRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}@{}", self.name, self.version)
+    }
+}
+
+/// The value of a run's `__prompt__` parameter: the prompt version it used.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PromptLink {
+    pub name: String,
+    pub version: u32,
+    /// The version's content hash, when the client knew it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_hash: Option<String>,
+}
+
+/// A linked run, as `GET prompts/{name}/links` lists it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LinkedRun {
+    pub run_id: String,
+    pub name: String,
+    /// `eval`, `training` or another kind.
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experiment: Option<String>,
+    pub created_at: i64,
+    pub status: RunStatus,
+    pub version: u32,
+}
+
+/// One eval run of a prompt suite.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PromptSuiteRun {
+    pub run_id: String,
+    pub name: String,
+    pub created_at: i64,
+    pub status: RunStatus,
+    /// The prompt version the run evaluated.
+    pub version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dataset_version: Option<u64>,
+    /// The run's aggregate scores (the last value of each `eval/<score>` metric).
+    #[serde(default)]
+    pub scores: BTreeMap<String, f64>,
+}
+
+/// A prompt suite: the eval runs that share an experiment, a dataset and a prompt name, whatever
+/// their target reference, so runs of successive prompt versions can be compared even when the
+/// target reference names the version.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PromptSuite {
+    /// A stable key of experiment, dataset and prompt name (distinct from suite keys).
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experiment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dataset: Option<String>,
+    pub prompt: String,
+    /// The versions evaluated, ascending.
+    pub versions: Vec<u32>,
+    /// Every score name seen, sorted.
+    pub scores: Vec<String>,
+    /// Oldest first.
+    pub runs: Vec<PromptSuiteRun>,
+}
+
+/// What links to one version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionLinks {
+    pub version: u32,
+    /// Eval runs that evaluated it.
+    pub eval_runs: u32,
+    /// Other runs linked to it.
+    pub runs: u32,
+    /// Traces with a span that used it.
+    pub traces: u32,
+}
+
+/// `GET prompts/{name}/links?version=`: the runs, prompt suites and trace counts linked to a
+/// prompt's versions (to one version with `version`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PromptLinks {
+    pub name: String,
+    /// Versions with at least one link, newest first.
+    pub versions: Vec<VersionLinks>,
+    /// The prompt suites, newest activity first.
+    pub suites: Vec<PromptSuite>,
+    /// Every linked run, newest first.
+    pub runs: Vec<LinkedRun>,
+}
+
+/// `GET prompts/{name}/links` parameters.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LinksQuery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u32>,
 }
 
 #[cfg(test)]

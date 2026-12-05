@@ -25,6 +25,21 @@ All notable changes to vigily are documented here. The format follows
 - `vigily prompts list|show|push|label|history`: push a version from a TOML or JSON file, show a
   version by number or label, move a label, and read the versions with their line changes and
   the label moves.
+- Linking prompt versions to runs and traces. The Python SDK gains `vigily.prompts` (`push`,
+  `get` by version, label or `production`, `label`, `variables`, and `PromptVersion.compile` for
+  text and chat templates with placeholders), `evaluate(prompt=...)`, `Run.link_prompt(...)` and
+  `vigily.trace(prompt=...)` / `Span.set_prompt(...)`. `get` keeps fetched versions for the life
+  of the process; label lookups are cached only with `cache_ttl`. Runs record the reserved
+  parameter `__prompt__ = {name, version, content_hash}`.
+- Spans link to a prompt version through their `prompt` field or the attributes
+  `vigily.prompt.name` and `vigily.prompt.version`; Langfuse's `langfuse.observation.prompt.*` and
+  `langfuse.prompt.*` attributes work too, so traces exported with Langfuse instrumentation link
+  without code changes. The link is kept in every payload mode, and trace summaries list up to 8
+  distinct versions as `prompts`.
+- Prompt suites: eval runs that share an experiment, a dataset and a prompt name, whatever their
+  target reference, so successive prompt versions stay comparable. `GET
+  /api/v1/prompts/{name}/links?version=` answers the linked runs, the prompt suites and the
+  number of eval runs, other runs and traces per version.
 
 ## [0.1.0-beta.2](https://github.com/sayef/vigily/releases/tag/v0.1.0-beta.2) - 2026-11-20
 

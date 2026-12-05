@@ -142,6 +142,7 @@ fn prompts_keep_their_wire_shape() {
     same::<PromptVersions>("prompt_versions");
     same::<PromptEvents>("prompt_events");
     same::<NewPromptVersion>("prompt_new");
+    same::<vigily_api::prompts::PromptLinks>("prompt_links");
 }
 
 /// The variable rules the Python SDK follows too (its tests read the same file).

@@ -109,7 +109,7 @@ async fn ingest_otlp(
 }
 
 /// Every summary, cached until the trace table's version changes.
-async fn summaries(s: &AppState) -> Result<Arc<Vec<TraceSummary>>, ApiError> {
+pub(crate) async fn summaries(s: &AppState) -> Result<Arc<Vec<TraceSummary>>, ApiError> {
     let version = s
         .records
         .storage_version(traces::TRACE)

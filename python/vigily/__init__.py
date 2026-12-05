@@ -57,6 +57,7 @@ __all__ = [
     "evaluators",
     "flush",
     "log_features",
+    "prompts",
     "trace",
     "tracing",
 ]
@@ -89,7 +90,8 @@ __version__: str = _version()
 _SYSTEM_KEY = "__system__"
 _RUN_KEY = "__run__"
 _EVAL_KEY = "__eval__"
-_RESERVED = (_SYSTEM_KEY, _RUN_KEY, _EVAL_KEY)
+_PROMPT_KEY = "__prompt__"
+_RESERVED = (_SYSTEM_KEY, _RUN_KEY, _EVAL_KEY, _PROMPT_KEY)
 
 
 def configure(
@@ -476,6 +478,18 @@ class Run:
         """The parameters set so far, without the captured system information."""
         return {k: v for k, v in self._params.items() if k not in _RESERVED}
 
+    def link_prompt(self, prompt: Any) -> Any:
+        """Records the prompt version this run used (the reserved parameter ``__prompt__``), so the
+        prompt's page lists the run. ``prompt`` is a :class:`vigily.prompts.PromptVersion`,
+        ``"name@3"``, ``"name@staging"`` or ``"name"`` (``production``, else the newest version);
+        a label is resolved now. A run links one prompt version; linking again replaces it.
+        Returns the version."""
+        from vigily import prompts
+
+        v = prompts.resolve(prompt, conn=self._conn)
+        self._set_param(_PROMPT_KEY, v._link())
+        return v
+
     def log_features(self, rows: Iterable[Mapping[str, Any]]) -> None:
         """Records input features (one dict per example: numbers or categories) for data drift."""
         from vigily.evaluation import log_features
@@ -687,7 +701,7 @@ class Repo:
 
 
 # Evaluation and tracing API; imported last because these modules use the helpers above.
-from vigily import evaluators, tracing  # noqa: E402, I001
+from vigily import evaluators, prompts, tracing  # noqa: E402, I001
 from vigily.datasets import Dataset, Item, datasets  # noqa: E402
 from vigily.evaluation import EvalResult, evaluate, log_features  # noqa: E402
 from vigily.tracing import trace  # noqa: E402
