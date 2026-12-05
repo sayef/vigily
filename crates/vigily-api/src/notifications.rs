@@ -327,6 +327,12 @@ pub struct Rule {
     /// Stop at this rule when it matches: later rules and the default rule are skipped.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stop: bool,
+    /// Persistence: a drift alert goes to this rule's channels only once its suite drifted this
+    /// many runs in a row on the same score or feature. Earlier alerts the rule matches are held
+    /// back (with `stop`, they go nowhere). Alerts without a count, such as failed schedules, are
+    /// not held.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consecutive: Option<u32>,
 }
 
 /// `GET notifications/rules`: the ordered rules and their version. After them, alerts go to the

@@ -119,6 +119,12 @@ print(result.run_id, result.scores)
 a bool, a number, a `Score`, or `(value, passed, reason)`. Its version defaults to a hash of its source,
 so editing a judge prompt inside the function changes the version recorded with every score.
 
+An evaluator can tell [drift detection](drift.md#what-evaluators-declare) how to read its score:
+`custom(..., higher_is_better=, pass_threshold=, min_effect=, min_effect_rel=, gate=)`, or
+`.configure(...)` on any evaluator, which returns a copy (`ev.exact_match().configure(gate=True)`).
+Built-in evaluators declare `higher_is_better=True`. The settings are recorded with the run in
+`__eval__.evaluators`.
+
 ## Traces
 
 `vigily.trace(...)` records LLM traces (nested spans with model, token usage and cost) and sends

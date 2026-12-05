@@ -24,15 +24,62 @@ old self. Each matched item's score is paired with the same item's mean over the
 
 | Step | Method |
 |---|---|
-| Test | Wilcoxon signed-rank on the per-item differences, two-sided, zeros dropped, with tie and continuity corrections |
-| Effect | Mean per-item difference with a 95 % bootstrap interval that resamples items |
+| Test, pass/fail scores | McNemar's test on the items that went from pass to fail against those that went the other way: the exact mid-p when the baseline runs agree on every item, else McNemar's z against each item's baseline pass rate |
+| Test, other scores | Wilcoxon signed-rank on the per-item differences, two-sided, unchanged items kept by Pratt's method, with tie and continuity corrections |
+| Effect | Mean per-item difference with a 95 % bootstrap interval that resamples items, and an effect size `r` from −1 (every changed item fell) to 1 (every changed item rose) |
+| Power | The minimum detectable effect (MDE): the smallest change this comparison finds with 80 % power at `alpha`, from the spread of the differences and the number of items |
+| Several scores | The p-values of a run's scores are corrected together: Benjamini–Hochberg at a false discovery rate `q` (0.10), or Holm's method among gate scores |
 | Fallback | Fewer than 10 matched items (the dataset changed): Mann–Whitney U of the run's scores against the baseline's per-item means |
-| Verdict | Drift when the run is worse, the drop is at least `min_effect` (0.02) and `p < alpha` (0.01) |
+| Verdict | Drift when the run is worse, the drop is at least the score's minimum effect, `p < alpha` (0.01) and the corrected p is below `q` (below `alpha` for gates) |
 | Evidence | The items that passed in the last baseline run and fail now, with their outputs |
 
 Pairing is why vigily needs fewer items than a two-sample test to see a real drop: item difficulty
 cancels out. Pooling repeated baseline runs as independent samples would overstate the baseline's
 precision, so vigily does not.
+
+A pass/fail score is one whose values are all 0 or 1. A signed-rank test does not suit it against a
+baseline of several runs: an item that failed once in seven baseline runs and passes now differs by
++1/7, an item that fails now differs by about −1, and ranks count the many small gains rather than
+the few whole losses. McNemar's statistic, Σd / √Σd², weighs each change by its size; with whole
+flips it is McNemar's familiar (c − b) / √(b + c).
+
+### Insufficient evidence
+
+A run that did not drift is not always evidence that nothing changed. Each verdict is one of three:
+
+- **drift**: as above;
+- **insufficient**: no drift, but the comparison could not have found a drop of the minimum effect. Its
+  MDE is larger than the minimum effect, fewer than 6 items were compared, or the change is large
+  enough but fewer than 6 items changed. The verdict says so: "could not detect a change smaller than
+  0.034 with 243 items". More items, or a larger minimum effect, turn it into a real answer;
+- **stable**: no drift, and a drop of the minimum effect would have been found.
+
+A drifted run is never insufficient. `insufficient` raises no alert.
+
+### What evaluators declare
+
+Without help, vigily guesses a score's direction from its name: names containing latency, error,
+loss, cost, toxicity, hallucination or time count as lower-is-better. "uptime" contains "time", so
+the guess can be wrong. An evaluator can declare what vigily needs instead:
+
+```python
+from vigily import evaluators as ev
+
+ev.custom("latency_ms", measure, higher_is_better=False, min_effect_rel=0.05)  # 5 % of the baseline
+ev.custom("judge", grade, higher_is_better=True, min_effect=0.25, pass_threshold=3)  # a 1–5 scale
+ev.exact_match().configure(gate=True)
+```
+
+| Setting | Meaning | Default |
+|---|---|---|
+| `higher_is_better` | The direction of the score | guessed from the name; built-in evaluators declare `True` |
+| `pass_threshold` | The value from which an item passes, for scores without a pass flag | 0.5 |
+| `min_effect` | The smallest change that counts, in the score's units | `[drift] min_effect`, 0.02 |
+| `min_effect_rel` | The smallest change as a share of the baseline mean, for scores without a fixed scale (latency, cost) | none; with `min_effect` too, the larger counts |
+| `gate` | The run must not get worse on this score: gates are corrected by Holm's method, which bounds the chance of any false alarm among them, and must stay below `alpha` | `False` |
+
+The settings are recorded with each eval run; a suite uses those of its newest run. The Drift page
+shows where each score's direction came from.
 
 ## Data drift
 
@@ -41,18 +88,42 @@ the baseline runs' pooled samples:
 
 | Feature | Measure | Stable | Moderate | Drift | Reference test |
 |---|---|---|---|---|---|
-| Numeric | PSI on baseline deciles | < 0.1 | 0.1–0.2 | ≥ 0.2 | Kolmogorov–Smirnov (asymptotic) |
+| Numeric | PSI on up to 10 quantile bins of the baseline | < 0.1 | 0.1–0.2 | ≥ 0.2 | Kolmogorov–Smirnov (asymptotic) |
 | Categorical | Jensen–Shannon divergence, base 2 | < 0.05 | 0.05–0.1 | ≥ 0.1 | Chi-squared |
 
-With thousands of samples every test is significant, so the effect sizes decide and the p-values are
-shown for reference. Non-finite values are left out.
+The size of the shift decides the level, with guards for small and very large samples:
+
+- **At least 100 values on each side.** With fewer, the feature is `insufficient` and stays stable:
+  PSI's expected value grows as samples shrink, so 0.1 at 50 values means little.
+- **Bins follow the sample size:** about 20 values per bin of the smaller sample, at most 10 bins.
+- **Rare categories** (under 1 % on both sides) are grouped as `(other)`, so a long tail of one-off
+  values does not move the divergence.
+- **Significance across features:** the reference test's p-value, corrected across the run's features
+  by Benjamini–Hochberg, must be below `q` (0.10); otherwise the shift is within chance and the
+  feature stays stable.
+- **Above 1 000 values a side,** a numeric feature must also move by at least 0.1 baseline standard
+  deviations (the Wasserstein distance divided by the baseline's standard deviation, Evidently's
+  default for large samples). PSI can jump when a small move crosses a bin edge of a feature with few
+  distinct values.
+
+Non-finite values are left out; a feature that lost every finite value counts as drift. A data-drift
+alert is critical when at least 30 % of the features compared drift, and at least two of them: the
+input population changed, not one noisy feature.
+
+## Alerts that persist
+
+A routing rule can wait for drift to persist before it sends: with `consecutive = 2`, a drift alert
+goes to the rule's channels only once two runs in a row drifted on the same score or feature. Each
+drift alert carries that count. See [routing rules](notifications.md#routing-rules).
 
 ## Reading a verdict
 
-The Drift page shows each suite's score per run against the baseline band, the verdict for the
-selected run in a sentence ("exact_match fell by 0.07 on 412 matched items, p = 0.0003"), the
-regressed items, and the feature table. A verdict is evidence for a person to review, not an
+The Drift page shows each suite's score per run against the baseline band, a table of every score of
+the selected run (Δ, minimum effect, p, corrected p, r, MDE and the verdict), the verdict in a
+sentence ("exact_match fell by 0.07 on 412 matched items, p = 0.0003"), the regressed items, and the
+feature table. A verdict is evidence for a person to review, not an
 automatic decision about a model.
 
-Tune `alpha` and `min_effect` in [`vigily.toml`](configuration.md). Lowering `min_effect` finds
-smaller drops and raises more alerts on noise.
+Tune `alpha`, `min_effect` and `q` in [`vigily.toml`](configuration.md), and per score in the
+evaluator. Lowering `min_effect` finds smaller drops, raises more alerts on noise, and marks more runs
+insufficient, because smaller drops need more items to detect.

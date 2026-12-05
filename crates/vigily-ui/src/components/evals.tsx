@@ -15,13 +15,15 @@ export function Verdict({ passed, className, compact }: { passed: boolean | null
   );
 }
 
-const LEVEL: Record<Level, { label: string; icon: typeof Check; className: string }> = {
+const LEVEL: Record<Level | "insufficient", { label: string; icon: typeof Check; className: string }> = {
+  insufficient: { label: "Insufficient", icon: CircleMinus, className: "text-muted-foreground" },
   stable: { label: "Stable", icon: CircleCheck, className: "text-success" },
   moderate: { label: "Moderate shift", icon: CircleAlert, className: "text-warning" },
   drift: { label: "Drift", icon: TriangleAlert, className: "text-danger" },
 };
 
-export function LevelBadge({ level, className }: { level: Level | null; className?: string }) {
+/** A drift level as an icon and a word. `insufficient`: too little evidence to call it stable. */
+export function LevelBadge({ level, className }: { level: Level | "insufficient" | null; className?: string }) {
   if (!level) return <span className={cn("text-sm text-muted-foreground", className)}>No data</span>;
   const l = LEVEL[level];
   return (

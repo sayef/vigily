@@ -19,6 +19,15 @@ import { cn } from "@/lib/utils";
 const pct = (v: number) => `${Math.round(v * 1000) / 10} %`;
 const pValue = (p: number | null | undefined) => (p === null || p === undefined ? "–" : p < 1e-4 ? p.toExponential(1) : p.toFixed(4));
 const signed = (v: number) => `${v > 0 ? "+" : v < 0 ? "−" : "±"}${num(Math.abs(v))}`;
+const optional = (v: number | undefined) => (v === undefined ? "–" : num(v));
+const TEST_NAME: Record<string, string> = {
+  "wilcoxon signed-rank": "Wilcoxon signed-rank (Pratt)",
+  "mcnemar mid-p": "McNemar, exact mid-p",
+  "mcnemar z": "McNemar z against baseline pass rates",
+  "mann-whitney u": "Mann–Whitney U",
+};
+/** A score's verdict as a level: drift, too little evidence, or stable. */
+const verdictLevel = (v: { drifted: boolean; insufficient?: boolean }) => (v.drifted ? "drift" : v.insufficient ? "insufficient" : "stable");
 /** Strips show the newest runs, one cell each. */
 const STRIP = 30;
 
@@ -121,10 +130,15 @@ export function DriftPage() {
                     <td className="border-b px-3 py-3">
                       {s.behaviour.length ? (
                         s.behaviour.map((b) => (
-                          <span key={b.score} className="flex items-center gap-1.5">
-                            <LevelBadge level={b.drifted ? "drift" : "stable"} />
+                          <span key={b.score} className="flex flex-wrap items-center gap-x-1.5">
+                            <LevelBadge level={verdictLevel(b)} />
                             <span className="font-mono text-[12.5px] text-faint">{b.score}</span>
                             {b.drifted && <span className="font-mono text-xs font-bold text-danger nums">{signed(b.delta)}</span>}
+                            {!b.drifted && b.insufficient && b.mde !== undefined && (
+                              <Tooltip content={`The smallest change this run could detect: ${num(b.mde)}`}>
+                                <span className="font-mono text-xs text-faint nums">MDE {num(b.mde)}</span>
+                              </Tooltip>
+                            )}
                           </span>
                         ))
                       ) : (
@@ -177,7 +191,7 @@ function Strip({ points }: { points: HistoryPoint[] }) {
         const spread = p.baseline_mean !== null && p.baseline_low !== null ? Math.max(1e-9, p.baseline_mean - p.baseline_low) : null;
         const sigma = p.value !== null && p.baseline_mean !== null && spread ? Math.abs(p.value - p.baseline_mean) / (spread / 2) : 0;
         const tone = !p.drifted ? "bg-cell" : sigma >= 6 ? "bg-danger" : "bg-danger/55";
-        return <i key={p.run_id} className={cn("h-[22px]", tone)} title={`${shortDate(p.created_at)}: ${num(p.value)}${p.drifted ? ", drift" : ""}`} />;
+        return <i key={p.run_id} className={cn("h-[22px]", tone)} title={`${shortDate(p.created_at)}: ${num(p.value)}${p.drifted ? ", drift" : p.insufficient ? ", insufficient evidence" : ""}`} />;
       })}
     </span>
   );
@@ -186,16 +200,28 @@ function Strip({ points }: { points: HistoryPoint[] }) {
 function Explain({ d, cfg }: { d: BehaviourDrift; cfg: SuiteDetail["config"] }) {
   const dir = d.higher_is_better ? "lower" : "higher";
   const p = d.test?.p ?? null;
+  const min = d.min_effect ?? cfg.min_effect;
+  const q = cfg.q ?? 0.1;
+  const level = d.gate ? cfg.alpha : q;
+  const adjusted = d.adjustment && d.p_adjusted !== undefined ? `, ${pValue(d.p_adjusted)} after correcting for the run’s other scores` : "";
   const reasons: string[] = [];
   if (!d.worse) reasons.push(`the score is not ${dir} than the baseline`);
-  if (Math.abs(d.delta) < cfg.min_effect) reasons.push(`the difference of ${num(Math.abs(d.delta))} is below the minimum effect of ${cfg.min_effect}`);
+  if (Math.abs(d.delta) < min) reasons.push(`the difference of ${num(Math.abs(d.delta))} is below the minimum effect of ${num(min)}`);
   if (p !== null && p >= cfg.alpha) reasons.push(`p = ${pValue(p)} is not below ${cfg.alpha}`);
+  else if (p !== null && d.p_adjusted !== undefined && d.p_adjusted >= level) reasons.push(`the corrected p = ${pValue(d.p_adjusted)} is not below ${level}`);
   return (
     <p className="text-sm">
       {d.drifted ? (
         <>
           <strong>Drift.</strong> The mean is {num(d.current_mean)} against {num(d.baseline_mean)} on the baseline: a {dir} score by {num(Math.abs(d.delta))}
-          {d.ci && ` (95 % interval ${num(d.ci[0])} to ${num(d.ci[1])})`}, at least the minimum effect of {cfg.min_effect}, with p = {pValue(p)} below {cfg.alpha}.
+          {d.ci && ` (95 % interval ${num(d.ci[0])} to ${num(d.ci[1])})`}, at least the minimum effect of {num(min)}, with p = {pValue(p)}
+          {adjusted} below {cfg.alpha}.
+        </>
+      ) : d.insufficient ? (
+        <>
+          <strong>Insufficient evidence.</strong> The mean is {num(d.current_mean)} against {num(d.baseline_mean)}
+          {d.ci && ` (difference ${num(d.delta)}, 95 % interval ${num(d.ci[0])} to ${num(d.ci[1])})`}, but {d.note ?? "there is too little evidence"}, so it cannot
+          show that the score held: a drop of the minimum effect, {num(min)}, could go unseen.
         </>
       ) : (
         <>
@@ -204,6 +230,85 @@ function Explain({ d, cfg }: { d: BehaviourDrift; cfg: SuiteDetail["config"] }) 
         </>
       )}
     </p>
+  );
+}
+
+/** Every score of the selected run: the change, the tests and how much the comparison could see. */
+function ScoreTable({ verdicts, cfg, onSelect, selected }: { verdicts: BehaviourDrift[]; cfg: SuiteDetail["config"]; onSelect: (s: string) => void; selected: string | null }) {
+  const head = "border-b px-3 py-2.5 whitespace-nowrap";
+  const cell = "border-b px-3 py-2 text-right font-mono text-[13px] nums whitespace-nowrap";
+  return (
+    <div className="min-w-0 overflow-x-auto">
+      <table className="w-full min-w-[46rem] border-collapse text-sm">
+        <caption className="sr-only">Verdict of each score for the selected run</caption>
+        <thead>
+          <tr className="text-left">
+            <th scope="col" className={head}>
+              Score
+            </th>
+            <th scope="col" className={cn(head, "text-right")}>
+              <Tooltip content="This run minus the baseline, per matched item">
+                <span>Δ</span>
+              </Tooltip>
+            </th>
+            <th scope="col" className={cn(head, "text-right")}>
+              <Tooltip content="The smallest change that counts for this score">
+                <span>Min effect</span>
+              </Tooltip>
+            </th>
+            <th scope="col" className={cn(head, "text-right")}>
+              p
+            </th>
+            <th scope="col" className={cn(head, "text-right")}>
+              <Tooltip content="p after correcting for the run’s other scores: Benjamini–Hochberg, or Holm among gates">
+                <span>p adjusted</span>
+              </Tooltip>
+            </th>
+            <th scope="col" className={cn(head, "text-right")}>
+              <Tooltip content="Effect size from −1 (every item fell) to 1 (every item rose)">
+                <span>r</span>
+              </Tooltip>
+            </th>
+            <th scope="col" className={cn(head, "text-right")}>
+              <Tooltip content="Minimum detectable effect: the smallest change this comparison finds with 80 % power">
+                <span>MDE</span>
+              </Tooltip>
+            </th>
+            <th scope="col" className={head}>
+              Verdict
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {verdicts.map((v) => {
+            const min = v.min_effect ?? cfg.min_effect;
+            return (
+              <tr key={v.score} className={cn("hover:bg-hover", v.score === selected && "bg-step")}>
+                <th scope="row" className="border-b px-3 py-2 text-left font-normal">
+                  <button type="button" onClick={() => onSelect(v.score)} className="inline-flex min-h-6 items-center gap-2 text-left font-mono text-[13px] hover:underline">
+                    {v.score}
+                  </button>
+                  <span className="block text-xs text-faint">
+                    {v.higher_is_better ? "Higher is better" : "Lower is better"}
+                    {v.direction_from === "name" ? ", from its name" : v.direction_from === "evaluator" ? ", declared" : ""}
+                    {v.gate ? "; gate" : ""}
+                  </span>
+                </th>
+                <td className={cn(cell, v.drifted && "font-bold text-danger")}>{signed(v.delta)}</td>
+                <td className={cell}>{num(min)}</td>
+                <td className={cell}>{pValue(v.test?.p)}</td>
+                <td className={cell}>{pValue(v.p_adjusted)}</td>
+                <td className={cell}>{optional(v.effect_size)}</td>
+                <td className={cn(cell, v.insufficient && v.mde !== undefined && v.mde > min && "text-foreground font-bold")}>{optional(v.mde)}</td>
+                <td className="border-b px-3 py-2">
+                  <LevelBadge level={verdictLevel(v)} />
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -315,8 +420,8 @@ export function SuitePage() {
 
       {d && verdict && sel && (
         <Insight
-          tone={verdict.drifted ? "bad" : "good"}
-          tag={verdict.drifted ? `Drift on ${shortDate(sel.created_at)}` : "Within baseline"}
+          tone={verdict.drifted ? "bad" : verdict.insufficient ? "plain" : "good"}
+          tag={verdict.drifted ? `Drift on ${shortDate(sel.created_at)}` : verdict.insufficient ? "Insufficient evidence" : "Within baseline"}
           action={verdict.drifted ? <Link to="/alerts">Open alerts</Link> : undefined}
         >
           {verdict.drifted ? (
@@ -327,6 +432,7 @@ export function SuitePage() {
           ) : (
             <>
               <span className="font-mono">{verdict.score}</span> is {num(verdict.current_mean)} against {num(verdict.baseline_mean)} on the baseline.
+              {verdict.insufficient && verdict.note && ` ${verdict.note[0].toUpperCase()}${verdict.note.slice(1)}.`}
             </>
           )}
         </Insight>
@@ -431,6 +537,22 @@ export function SuitePage() {
         </>
       )}
 
+      {d && d.drift.length > 0 && (
+        <>
+          <SectionHead title="Scores of the selected run" tools={<span>{d.drift.length > 1 ? `Corrected together, false discovery rate ${d.config.q ?? 0.1}` : "One score: nothing to correct for"}</span>} />
+          <div className="grid gap-x-6 lg:grid-cols-[200px_minmax(0,1fr)]">
+            <div className="pt-4 max-lg:hidden">
+              <MarginNote title="Insufficient">
+                Neither drift nor stable: the run did not drift, but its items could not have shown a drop of the minimum effect (the MDE is larger), or too few items were compared.
+              </MarginNote>
+            </div>
+            <div className="min-w-0 pt-1">
+              <ScoreTable verdicts={d.drift} cfg={d.config} onSelect={setScore} selected={score} />
+            </div>
+          </div>
+        </>
+      )}
+
       {d && verdict && (
         <>
           <SectionHead
@@ -503,7 +625,8 @@ export function SuitePage() {
           <div className="grid gap-x-6 lg:grid-cols-[200px_minmax(0,1fr)]">
             <div className="pt-4 max-lg:hidden">
               <MarginNote title="Thresholds">
-                Drift needs a worse score by at least {d.config.min_effect} with p below {d.config.alpha}. Set in the server configuration.
+                Drift needs a worse score by at least the minimum effect ({d.config.min_effect} unless the evaluator declares one), p below {d.config.alpha}, and a corrected p below{" "}
+                {d.config.q ?? 0.1} ({d.config.alpha} for gates). Set in the server configuration and by evaluators.
               </MarginNote>
             </div>
             <div className="flex max-w-3xl flex-col gap-3 pt-4">
@@ -517,7 +640,38 @@ export function SuitePage() {
                 </dd>
                 <dt className="text-faint">Test</dt>
                 <dd className="nums">
-                  {verdict.test ? `${verdict.test.name === "wilcoxon signed-rank" ? "Wilcoxon signed-rank" : "Mann–Whitney U"}, z = ${num(verdict.test.z)}, p = ${pValue(verdict.test.p)}` : "No item changed"}
+                  {verdict.test
+                    ? `${TEST_NAME[verdict.test.name] ?? verdict.test.name}, z = ${num(verdict.test.z)}, p = ${pValue(verdict.test.p)}${verdict.test.n !== undefined ? ` on ${integer(verdict.test.n)} changed items` : ""}`
+                    : "No item changed"}
+                </dd>
+                {verdict.adjustment && (
+                  <>
+                    <dt className="text-faint">Corrected</dt>
+                    <dd className="nums">
+                      p = {pValue(verdict.p_adjusted)} by {verdict.adjustment === "holm" ? "Holm’s method across the gate scores" : "Benjamini–Hochberg across the run’s scores"}
+                    </dd>
+                  </>
+                )}
+                {verdict.effect_size !== undefined && (
+                  <>
+                    <dt className="text-faint">Effect size</dt>
+                    <dd className="nums">
+                      r = {num(verdict.effect_size)}, from −1 (every changed item fell) to 1 (every changed item rose)
+                    </dd>
+                  </>
+                )}
+                {verdict.mde !== undefined && (
+                  <>
+                    <dt className="text-faint">Detectable</dt>
+                    <dd className="nums">
+                      Changes of {num(verdict.mde)} or more, with 80 % power at p below {d.config.alpha}; the minimum effect is {num(verdict.min_effect ?? d.config.min_effect)}
+                    </dd>
+                  </>
+                )}
+                <dt className="text-faint">Direction</dt>
+                <dd>
+                  {verdict.higher_is_better ? "Higher is better" : "Lower is better"}
+                  {verdict.direction_from === "evaluator" ? ", as the evaluator declares." : ", guessed from the score’s name; an evaluator can declare it with higher_is_better."}
                 </dd>
                 <dt className="text-faint">Baseline</dt>
                 <dd>
@@ -551,16 +705,23 @@ export function SuitePage() {
           <article key={f.feature} className="border-b py-4">
             <header className="mb-3 flex flex-wrap items-baseline gap-x-3 gap-y-1">
               <h3 className="font-mono text-[13px] font-bold">{f.feature}</h3>
-              <LevelBadge level={f.level} />
+              <LevelBadge level={f.insufficient ? "insufficient" : f.level} />
               <span className="ml-auto text-xs text-faint nums">
-                {f.note
+                {f.psi === null && f.js === null
                   ? f.note
                   : f.kind === "numeric"
-                    ? `PSI ${num(f.psi)}, KS D ${num(f.ks?.d)} (asymptotic p ${pValue(f.ks?.p)})`
-                    : `JS ${num(f.js)}, χ² p ${pValue(f.chi_squared?.p)}`}
+                    ? `PSI ${num(f.psi)}${f.wasserstein !== undefined ? `, Wasserstein ${num(f.wasserstein)} σ` : ""}, KS p ${pValue(f.ks?.p)}${f.p_adjusted !== undefined ? `, adjusted ${pValue(f.p_adjusted)}` : ""}`
+                    : `JS ${num(f.js)}, χ² p ${pValue(f.chi_squared?.p)}${f.p_adjusted !== undefined ? `, adjusted ${pValue(f.p_adjusted)}` : ""}`}
               </span>
             </header>
-            {f.note ? <p className="text-sm text-muted-foreground">{f.note === "no finite values in this run" ? "Every value of this feature was missing, infinite or not a number in this run." : "The baseline runs have no finite values of this feature to compare with."}</p> : <Bars f={f} />}
+            {f.psi === null && f.js === null ? (
+              <p className="text-sm text-muted-foreground">{f.note === "no finite values in this run" ? "Every value of this feature was missing, infinite or not a number in this run." : "The baseline runs have no finite values of this feature to compare with."}</p>
+            ) : (
+              <>
+                {f.note && <p className="mb-2 text-sm text-muted-foreground">The level is {f.level}: {f.note}.</p>}
+                <Bars f={f} />
+              </>
+            )}
             <p className="mt-2 text-xs text-faint nums">
               {integer(f.n_current)} values in this run, {integer(f.n_baseline)} in the baseline.
             </p>
@@ -576,13 +737,19 @@ export function SuitePage() {
             averaged per item rather than counted as independent samples.
           </p>
           <p>
-            The p-value comes from a Wilcoxon signed-rank test on those per-item differences, which assumes no particular distribution. The 95 % interval of the mean difference resamples items
-            (1 000 bootstrap resamples). When fewer than 10 items match, for example after the dataset changed, the run is compared with the baseline’s per-item means by a Mann–Whitney U test
-            instead.
+            Pass/fail scores are tested by McNemar’s test: items that went from pass to fail against items that went the other way (its exact mid-p when the baseline runs agree on every item, else
+            its z against each item’s baseline pass rate). Other scores are tested by a Wilcoxon signed-rank test on the per-item differences, with unchanged items kept by Pratt’s method. The 95 %
+            interval of the mean difference resamples items (1 000 bootstrap resamples). When fewer than 10 items match, for example after the dataset changed, the run is compared with the
+            baseline’s per-item means by a Mann–Whitney U test instead.
           </p>
           <p>
-            A run drifts when it is worse than the baseline, the difference is at least {d?.config.min_effect ?? 0.02} and p is below {d?.config.alpha ?? 0.01}. Both thresholds are set in the server
-            configuration (<code>[drift]</code>).
+            A run drifts on a score when it is worse than the baseline, the difference is at least the score’s minimum effect ({d?.config.min_effect ?? 0.02} unless its evaluator declares one, in its
+            units or as a share of the baseline), p is below {d?.config.alpha ?? 0.01}, and the p-value corrected for the run’s other scores (Benjamini–Hochberg) is below {d?.config.q ?? 0.1}. Gate
+            scores are corrected among themselves by Holm’s method and must stay below {d?.config.alpha ?? 0.01}. The thresholds are set in the server configuration (<code>[drift]</code>).
+          </p>
+          <p>
+            Each verdict also reports the rank-biserial effect size r and the minimum detectable effect: the smallest change the comparison would find with 80 % power. A run that did not drift
+            but could not have found a change of the minimum effect is marked insufficient rather than stable.
           </p>
         </Method>
         <Method title="How input drift is decided">
@@ -594,7 +761,12 @@ export function SuitePage() {
             Categorical features: the Jensen–Shannon divergence (base 2, from 0 for identical to 1 for disjoint). Below {dd.data?.thresholds.js_moderate ?? 0.05} is stable, up to{" "}
             {dd.data?.thresholds.js_drift ?? 0.1} moderate, above that drift. A chi-squared test is shown for reference.
           </p>
-          <p>With thousands of samples every test reports a tiny p-value, so the size of the shift decides, not significance.</p>
+          <p>
+            The size of the shift decides the level, with three guards. Each side needs at least {dd.data?.thresholds.min_values ?? 100} values, else the feature is insufficient. The reference test
+            (Kolmogorov–Smirnov or chi-squared), corrected across the run’s features by Benjamini–Hochberg, must stay below {dd.data?.thresholds.q ?? 0.1}. Above 1 000 values a side, a numeric
+            feature must also move by at least {dd.data?.thresholds.wasserstein ?? 0.1} baseline standard deviations (normed Wasserstein distance). PSI uses up to 10 bins, about 20 values per bin
+            of the smaller sample; categories under 1 % on both sides are grouped as (other).
+          </p>
         </Method>
       </section>
     </div>

@@ -8,10 +8,24 @@ use serde_json::Value;
 
 use crate::model::RunStatus;
 
+/// The thresholds of behaviour drift.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct DriftConfig {
+    /// Every score's own p-value must be below this.
     pub alpha: f64,
+    /// The smallest change of a score that counts, unless the evaluator declares its own.
     pub min_effect: f64,
+    /// The false discovery rate across a run's scores, and across its features
+    /// (Benjamini–Hochberg). Engines before 0.1.0-beta.3 do not send it.
+    #[serde(default = "default_q")]
+    pub q: f64,
+}
+
+/// Benjamini–Hochberg at a false discovery rate of 10 % within a run.
+pub const DEFAULT_Q: f64 = 0.10;
+
+fn default_q() -> f64 {
+    DEFAULT_Q
 }
 
 impl Default for DriftConfig {
@@ -19,7 +33,39 @@ impl Default for DriftConfig {
         Self {
             alpha: 0.01,
             min_effect: 0.02,
+            q: DEFAULT_Q,
         }
+    }
+}
+
+/// What an evaluator declares about its score, recorded with each eval run (`__eval__.evaluators`).
+/// Every field is optional; without them the engine falls back to the score's name and the
+/// `[drift]` settings.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ScoreMeta {
+    /// Whether a higher value is better. Without it, scores named like latency, error, loss, cost,
+    /// toxicity, hallucination or time count as lower-is-better.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub higher_is_better: Option<bool>,
+    /// The value from which an item passes, for scores without a pass flag (default 0.5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pass_threshold: Option<f64>,
+    /// The smallest change that counts, in the score's units (instead of `[drift] min_effect`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_effect: Option<f64>,
+    /// The smallest change that counts, as a share of the baseline mean (0.05 for 5 %).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_effect_rel: Option<f64>,
+    /// A gate: the run must not get worse on it. Gates are corrected together by Holm's method,
+    /// which bounds the chance of any false alarm, instead of the false discovery rate.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gate: bool,
+}
+
+impl ScoreMeta {
+    /// True when nothing is declared.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
     }
 }
 
@@ -47,6 +93,9 @@ pub struct Suite {
     /// Oldest first.
     pub runs: Vec<SuiteRun>,
     pub scores: Vec<String>,
+    /// What the evaluators of the newest run declare about each score.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub score_meta: BTreeMap<String, ScoreMeta>,
 }
 
 /// An item whose verdict changed between the previous run and this one.
@@ -60,11 +109,17 @@ pub struct Flip {
 /// A test statistic and its p-value.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TestResult {
-    /// `wilcoxon signed-rank` (paired) or `mann-whitney u` (unpaired fallback).
+    /// `wilcoxon signed-rank` (paired scores), `mcnemar mid-p` (paired pass/fail scores) or
+    /// `mann-whitney u` (unpaired fallback).
     pub name: String,
     pub statistic: f64,
     pub z: f64,
+    /// Two-sided.
     pub p: f64,
+    /// The pairs that carry information: non-zero differences (Wilcoxon) or discordant pairs
+    /// (McNemar).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub n: Option<usize>,
 }
 
 /// The behaviour-drift verdict for one score of one run.
@@ -87,6 +142,36 @@ pub struct BehaviourDrift {
     pub delta: f64,
     pub ci: Option<(f64, f64)>,
     pub test: Option<TestResult>,
+    /// The p-value after correcting for the run's other scores: Benjamini–Hochberg, or Holm among
+    /// gate scores. Equal to the test's p-value when the run has one score.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p_adjusted: Option<f64>,
+    /// `benjamini-hochberg` or `holm`; absent when there was nothing to correct for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adjustment: Option<String>,
+    /// The rank-biserial correlation, from −1 (every item fell) to 1 (every item rose).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect_size: Option<f64>,
+    /// The minimum detectable effect: the smallest change this comparison would find with 80 %
+    /// power at `alpha`, given its items and their spread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mde: Option<f64>,
+    /// The smallest change that counts for this score, in its units.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_effect: Option<f64>,
+    /// Too little evidence to call the run unchanged: too few items, or a minimum detectable
+    /// effect above `min_effect`. Never set on a run that drifted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub insufficient: bool,
+    /// Why the evidence is insufficient, in a sentence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Where the direction came from: `evaluator` (declared) or `name` (the score's name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction_from: Option<String>,
+    /// A gate score (see [`ScoreMeta::gate`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gate: bool,
     pub worse: bool,
     pub drifted: bool,
     /// The previous run, against which regressions are counted.
@@ -122,8 +207,19 @@ pub struct FeatureDrift {
     pub ks: Option<Ks>,
     pub js: Option<f64>,
     pub chi_squared: Option<ChiSquared>,
+    /// The Wasserstein distance divided by the baseline's standard deviation, for numeric features
+    /// with more than 1 000 values on each side.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wasserstein: Option<f64>,
+    /// The reference test's p-value (Kolmogorov–Smirnov or chi-squared) after Benjamini–Hochberg
+    /// across the run's features.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p_adjusted: Option<f64>,
     pub level: Level,
-    /// Why the usual measures are missing, when they are.
+    /// Fewer than 100 values on one side: the level stays `stable`, whatever the measures say.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub insufficient: bool,
+    /// Why the usual measures are missing, or why the level is lower than they suggest.
     pub note: Option<String>,
     pub bins: Vec<Bin>,
 }

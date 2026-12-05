@@ -62,6 +62,31 @@ fn suites_keep_their_wire_shape() {
     same::<evals::DataDriftResponse>("data_drift");
 }
 
+/// Answers of a 0.1.0-beta.2 engine, before the drift statistics fields existed: a newer client
+/// still reads them, with the new fields at their defaults.
+#[test]
+fn suites_of_older_engines_still_read() {
+    fn reads<T: DeserializeOwned>(name: &str) -> T {
+        serde_json::from_value(fixture(name))
+            .unwrap_or_else(|e| panic!("{name}.json does not read as the type: {e}"))
+    }
+    let detail: evals::SuiteDetail = reads("suite_beta2");
+    assert_eq!(detail.config.q, vigily_api::drift::DEFAULT_Q);
+    assert!(detail.score_meta.is_empty());
+    assert!(detail
+        .drift
+        .iter()
+        .all(|d| d.drift.p_adjusted.is_none() && !d.drift.insufficient));
+    let suites: Vec<evals::SuiteSummary> = reads("suites_beta2");
+    assert!(suites
+        .iter()
+        .flat_map(|s| &s.behaviour)
+        .all(|v| v.mde.is_none()));
+    let data: evals::DataDriftResponse = reads("data_drift_beta2");
+    assert!(data.thresholds.q.is_none());
+    assert!(data.features.iter().all(|f| f.p_adjusted.is_none()));
+}
+
 #[test]
 fn traces_keep_their_wire_shape() {
     same::<traces::TracesResponse>("traces");

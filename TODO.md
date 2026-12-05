@@ -17,8 +17,8 @@ Next, roughly in order.
 
 - Datasets: edit items in the web app, split into subsets, sample for quick runs.
 - More built-in evaluators (BLEU/ROUGE, embedding similarity) behind optional dependencies.
-- Drift: per-segment analysis (by item metadata such as language), seasonal baselines, and
-  multiple-testing control when many scores and features are checked.
+- Drift: per-segment analysis (by item metadata such as language), seasonal baselines, and a trend
+  test (CUSUM) for slow drift that stays below `min_effect` from run to run.
 - Alert routing rules, quiet hours, and notifications by e-mail.
 - A signed (hash-chained) audit log of label and baseline changes.
 

@@ -58,8 +58,10 @@ See [scheduled evaluations](guides/scheduled-evals.md) for the security model.
 Eval runs that share an experiment, a target and a dataset name form a **suite**. Each new run is
 compared with a **baseline**: runs you pin, or the last seven runs that did not drift themselves.
 
-- **Behaviour drift**: scores got worse on the same items. A paired test on matched items, an
-  effect size with a confidence interval, and the list of items that flipped from pass to fail.
+- **Behaviour drift**: scores got worse on the same items. A paired test on matched items,
+  corrected across the run's scores, an effect size with a confidence interval, the smallest change
+  the comparison could detect, and the list of items that flipped from pass to fail. A run without
+  enough evidence to call it unchanged is marked insufficient rather than stable.
 - **Data drift**: the inputs changed. Feature samples compared by PSI (numbers) or Jensen–Shannon
   divergence (categories).
 

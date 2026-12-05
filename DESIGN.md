@@ -310,13 +310,33 @@ Behaviour drift compares one run's per-item scores with its baseline runs', item
   same item's mean over the baseline runs. The baseline runs repeat the same items, so pooling
   their scores as independent samples (as the first version did) overstated the baseline's
   precision and inflated z by about 1.3 for a 7-run baseline;
-- test: Wilcoxon signed-rank on the per-item differences, two-sided, zeros dropped, with tie and
-  continuity corrections (checked against scipy);
-- effect: the mean per-item difference with a 95 % bootstrap interval that resamples items;
+- test, pass/fail scores (every value 0 or 1): McNemar's test, its exact mid-p when every pair is
+  two verdicts, else its z, Σd / √Σd², against each item's baseline pass rate. The signed-rank
+  test suits these poorly: the many +1/7 differences of items that failed once in a 7-run baseline
+  outrank the few whole losses. With Pratt's zero handling the demo's injected drop went unseen
+  (p = 0.46) while stable nights read as significant gains (p ≈ 1e-5). Reducing the baseline to a
+  majority verdict per item for the exact McNemar test was biased the other way: it compares one
+  noisy run with a denoised baseline, and flagged a stable target;
+- test, other scores: Wilcoxon signed-rank on the per-item differences, two-sided, zeros kept by
+  Pratt's method (a judge score on a 1–5 scale leaves many items unchanged), with tie and continuity
+  corrections (checked against scipy);
+- effect: the mean per-item difference with a 95 % bootstrap interval that resamples items; an effect
+  size (matched-pairs rank-biserial r, or Σd / Σ|d| for pass/fail scores, so its sign follows the
+  mean); and the minimum detectable effect at 80 % power and `alpha`;
 - fallback: with fewer than 10 matched items (the dataset changed), a Mann–Whitney U test of the
   run's scores against the baseline's per-item means;
-- decision: drift when the run is worse, the difference is at least `min_effect` (0.02) and
-  `p < alpha` (0.01);
+- multiplicity: the p-values of a run's scores are corrected together, Benjamini–Hochberg at
+  `q` = 0.10 (valid under the positive dependence of scores on the same items), or Holm's method
+  among scores an evaluator marks as gates;
+- decision: drift when the run is worse, the difference is at least the score's minimum effect
+  (`min_effect` 0.02, or what the evaluator declares, absolute or relative to the baseline mean),
+  `p < alpha` (0.01) and the corrected p is below `q` (`alpha` for gates). Keeping `p < alpha` means a
+  run with one score is judged exactly as before, and correction only ever removes alerts;
+- insufficient: a run that did not drift, but whose minimum detectable effect exceeds its minimum
+  effect, or that compared fewer than 6 items, or whose large enough change rests on fewer than 6
+  changed items. "No drift" from 12 items and from 2 000 no longer read the same;
+- direction and pass threshold: declared by the evaluator (`higher_is_better`, `pass_threshold`),
+  else guessed from the score's name;
 - regressions: the items (same id and content) that passed in the last baseline run and fail now.
 
 The baseline is either pinned runs or **the last 7 runs that did not drift themselves**. Without that
@@ -324,11 +344,17 @@ exclusion a lasting regression becomes the baseline within a week and stops bein
 a regression keeps being reported until someone fixes the target or pins a new baseline. This needs a
 forward pass over a suite's history, which also gives the chart its per-run verdicts.
 
-Non-finite scores are left out. Data drift compares a run's sampled input features (up to 5 000 values each) with its baseline runs'
-pooled samples: numeric features by PSI on baseline deciles (stable < 0.1 ≤ moderate < 0.2 ≤ drift)
-with a Kolmogorov–Smirnov test (asymptotic p-value) for reference, categorical features by Jensen–Shannon divergence
-(base 2; stable < 0.05 ≤ moderate < 0.1 ≤ drift) with a chi-squared test for reference. With
-thousands of samples every test is significant, so effect sizes decide. All statistics are
+Non-finite scores are left out. Data drift compares a run's sampled input features (up to 5 000
+values each) with its baseline runs' pooled samples: numeric features by PSI on quantile bins of the
+baseline (stable < 0.1 ≤ moderate < 0.2 ≤ drift; about 20 values per bin of the smaller sample, at
+most 10 bins), categorical features by Jensen–Shannon divergence (base 2; stable < 0.05 ≤ moderate <
+0.1 ≤ drift) after grouping categories under 1 % on both sides. The effect size decides the level,
+with guards: fewer than 100 values on a side is `insufficient`; the reference test
+(Kolmogorov–Smirnov or chi-squared), corrected across the run's features by Benjamini–Hochberg, must
+stay below `q`; and above 1 000 values a side a numeric shift must reach 0.1 baseline standard
+deviations of normed Wasserstein distance. PSI's mean and variance depend on the bins and both
+sample sizes, so the cut-offs alone meant different things at 50 and 5 000 values. A data-drift
+alert is critical when at least 30 % of the features compared drift, and at least two. All statistics are
 implemented in [`stats.rs`](crates/vigily-core/src/stats.rs) and tested against reference values,
 so every number in the UI traces to one formula.
 
@@ -336,7 +362,9 @@ so every number in the UI traces to one formula.
 
 The server checks each suite's newest run every 30 seconds, and again whenever its number of stored
 results or feature samples changes (an evaluating process may still be writing them). It raises an
-alert once per drifted run and score or feature, and once per scheduled run whose last attempt
+alert once per drifted run and score or feature, carrying how many runs in a row drifted on it, so a
+routing rule can hold drift back until it persists (`consecutive`, my answer to testing again on
+every run, in place of online false discovery control), and once per scheduled run whose last attempt
 failed. A failure in one suite is logged and does not stop the others. `evaluate()` writes all
 results and features to storage before it marks the run finished. Webhook deliveries are retried
 twice, do not follow redirects, and record the outcome without overwriting an acknowledgement. Alerts appear in the web

@@ -242,6 +242,12 @@ A field left out matches every alert; globs take `*` (any characters) and `?` (o
 rule adds its channels. After the list, the alert goes to the channels marked default too, unless a
 matching rule has `stop`. A rule with `stop` and no channels silences what it matches.
 
+A rule can also wait for drift to persist. With `consecutive = 2`, a drift alert goes to the rule's
+channels only once two runs in a row drifted on the same score or feature; earlier ones are held
+back, and with `stop` they go nowhere. This is a cheap guard against one-off flukes: a real
+regression drifts again on the next run. Alerts without a count, such as failed schedules, are never
+held.
+
 Edit them in the web app, or as a file:
 
 ```bash
@@ -262,6 +268,16 @@ stop = true
 [rules.match]
 kinds = ["behaviour_drift", "data_drift"]
 severities = ["critical"]
+
+# Drift pages only once it persists: the first drifted run is held back, the second goes out.
+[[rules]]
+name = "Persistent drift"
+channels = ["ml-alerts"]
+stop = true
+consecutive = 2
+[rules.match]
+kinds = ["behaviour_drift", "data_drift"]
+severities = ["warning"]
 
 # Failed nightly schedules go to e-mail as well as the default channels.
 [[rules]]

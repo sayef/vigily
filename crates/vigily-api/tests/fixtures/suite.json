@@ -46,7 +46,17 @@
   },
   "config": {
     "alpha": 0.01,
-    "min_effect": 0.02
+    "min_effect": 0.02,
+    "q": 0.1
+  },
+  "score_meta": {
+    "exact_match": {
+      "higher_is_better": true
+    },
+    "valid_label": {
+      "higher_is_better": true,
+      "gate": true
+    }
   },
   "history": {
     "exact_match": [
@@ -70,7 +80,9 @@
         "baseline_high": 0.9377777777777778,
         "drifted": false,
         "p": 0.6379347725472038,
-        "regressions": 7
+        "regressions": 7,
+        "p_adjusted": 0.6379347725472038,
+        "insufficient": true
       }
     ],
     "valid_label": [
@@ -123,8 +135,14 @@
         "name": "wilcoxon signed-rank",
         "statistic": 561.0,
         "z": -3.5457613993708224,
-        "p": 0.00039148053212967326
+        "p": 0.00039148053212967326,
+        "n": 61
       },
+      "p_adjusted": 0.00039148053212967326,
+      "effect_size": -0.4926229508196721,
+      "mde": 0.05921034016084457,
+      "min_effect": 0.02,
+      "direction_from": "evaluator",
       "worse": true,
       "drifted": true,
       "previous_run": "01a1d06edc267791ba3efc3e7d8e0a5b",
@@ -177,6 +195,10 @@
         0.0
       ],
       "test": null,
+      "mde": 0.0,
+      "min_effect": 0.02,
+      "direction_from": "evaluator",
+      "gate": true,
       "worse": false,
       "drifted": false,
       "previous_run": "01a1d06ee3b673b686fecccb5e09f68a",

@@ -6,6 +6,7 @@
 //! | [`wilcoxon_signed_rank`] | Did matched items change? (paired rank test on per-item differences) |
 //! | [`wilcoxon_signed_rank_with`] | The same, with Pratt's handling of zero differences |
 //! | [`mcnemar`] | Did matched pass/fail verdicts change? (exact and mid-p McNemar test) |
+//! | [`mcnemar_z`] | The same against a baseline pass rate per item (McNemar's z on differences) |
 //! | [`rank_biserial_paired`], [`rank_biserial`] | How consistent is the change? (rank-biserial correlation, −1 to 1) |
 //! | [`mde`], [`mde_two_sample`] | What is the smallest change these items could detect? (minimum detectable effect) |
 //! | [`adjust_bh`], [`adjust_by`], [`adjust_holm`] | Which of several p-values stay significant together? (multiple testing) |
@@ -17,6 +18,7 @@
 //! | [`psi`] | How far has a numeric distribution moved? (population stability index) |
 //! | [`ks`] | Largest gap between two empirical distributions, with a p-value (Kolmogorov–Smirnov) |
 //! | [`chi_squared`] | Do category counts differ? (chi-squared test of homogeneity) |
+//! | [`wasserstein`] | How far did a numeric distribution move, in its own units? (earth mover's distance) |
 //! | [`js_divergence`] | How far apart are two category distributions? (Jensen–Shannon, base 2, 0 to 1) |
 
 use std::collections::BTreeMap;
@@ -116,6 +118,15 @@ pub fn std_dev(v: &[f64]) -> f64 {
     }
     let m = mean(v);
     (v.iter().map(|x| (x - m).powi(2)).sum::<f64>() / (v.len() - 1) as f64).sqrt()
+}
+
+/// The population standard deviation (divisor n, numpy's default).
+pub fn std_dev_population(v: &[f64]) -> f64 {
+    if v.is_empty() {
+        return 0.0;
+    }
+    let m = mean(v);
+    (v.iter().map(|x| (x - m).powi(2)).sum::<f64>() / v.len() as f64).sqrt()
 }
 
 /// Ranks with ties averaged (1-based).
@@ -321,6 +332,44 @@ pub fn mcnemar(b: usize, c: usize) -> Option<McNemar> {
         p_exact: (2.0 * tail).min(1.0),
         p_mid: (2.0 * tail - at).clamp(0.0, 1.0),
     })
+}
+
+/// McNemar's test as a z statistic on per-item differences `d` between a verdict now (0 or 1) and
+/// the item's baseline: z = Σd / √Σd², two-sided normal p-value. With a baseline of one run every
+/// difference is −1, 0 or 1 and this is McNemar's uncorrected statistic, (c − b) / √(b + c). With
+/// several baseline runs an item's baseline is its pass rate; each difference still has mean zero
+/// when nothing changed, so the self-normalised sum stays approximately standard normal. `None`
+/// when no difference is non-zero.
+pub fn mcnemar_z(d: &[f64]) -> Option<SignedRank> {
+    let nz: Vec<f64> = d
+        .iter()
+        .copied()
+        .filter(|x| x.is_finite() && *x != 0.0)
+        .collect();
+    if nz.is_empty() {
+        return None;
+    }
+    let sum: f64 = nz.iter().sum();
+    let squares: f64 = nz.iter().map(|x| x * x).sum();
+    let z = sum / squares.sqrt() + 0.0;
+    Some(SignedRank {
+        statistic: z * z,
+        z,
+        // erfc directly: 1 − Φ(|z|) loses every digit below about 1e-16.
+        p: erfc(z.abs() / std::f64::consts::SQRT_2).clamp(0.0, 1.0),
+        n: nz.len(),
+    })
+}
+
+/// The effect size of pass/fail differences: Σd / Σ|d|, from −1 (every change a loss) to 1. With
+/// whole flips it is (c − b) / (c + b), the rank-biserial correlation of McNemar's table; with
+/// baseline pass rates each change counts by its size. `None` when no difference is non-zero.
+pub fn signed_share(d: &[f64]) -> Option<f64> {
+    let (sum, abs) = d
+        .iter()
+        .filter(|x| x.is_finite())
+        .fold((0.0, 0.0), |a, x| (a.0 + x, a.1 + x.abs()));
+    (abs > 0.0).then(|| sum / abs + 0.0)
 }
 
 /// The minimum detectable effect of a two-sided test at level `alpha` with the given `power`, for
@@ -653,6 +702,33 @@ pub fn ks(a: &[f64], b: &[f64]) -> Option<Ks> {
     let ne = (n1 * n2 / (n1 + n2)).sqrt();
     let p = probks((ne + 0.12 + 0.11 / ne) * d);
     Some(Ks { d, p })
+}
+
+/// The first Wasserstein (earth mover's) distance between two samples: the area between their
+/// empirical distribution functions, in the values' units. Non-finite values are left out.
+/// Matches `scipy.stats.wasserstein_distance`.
+pub fn wasserstein(a: &[f64], b: &[f64]) -> Option<f64> {
+    let mut a: Vec<f64> = a.iter().copied().filter(|x| x.is_finite()).collect();
+    let mut b: Vec<f64> = b.iter().copied().filter(|x| x.is_finite()).collect();
+    if a.is_empty() || b.is_empty() {
+        return None;
+    }
+    a.sort_by(f64::total_cmp);
+    b.sort_by(f64::total_cmp);
+    let mut all: Vec<f64> = a.iter().chain(&b).copied().collect();
+    all.sort_by(f64::total_cmp);
+    let (na, nb) = (a.len() as f64, b.len() as f64);
+    let (mut i, mut j, mut area) = (0usize, 0usize, 0.0);
+    for w in all.windows(2) {
+        while i < a.len() && a[i] <= w[0] {
+            i += 1;
+        }
+        while j < b.len() && b[j] <= w[0] {
+            j += 1;
+        }
+        area += (i as f64 / na - j as f64 / nb).abs() * (w[1] - w[0]);
+    }
+    Some(area)
 }
 
 /// ln Γ(x) (Lanczos, Numerical Recipes `gammln`).
@@ -1008,6 +1084,46 @@ mod tests {
     }
 
     #[test]
+    fn mcnemar_z_matches_statsmodels() {
+        // statsmodels mcnemar([[0, b], [c, 0]], exact=False, correction=False): statistic and p
+        // (statsmodels 0.15.0), from differences −1 (b of them), +1 (c) and zeros.
+        for (b, c, chi2, p) in [
+            (12, 25, 4.5675675675675675, 0.03258279838561265),
+            (1, 7, 4.5, 0.033894853524689295),
+            (60, 0, 60.0, 9.485737571073857e-15),
+        ] {
+            let mut d = vec![-1.0; b];
+            d.extend(vec![1.0; c]);
+            d.extend([0.0; 100]);
+            let r = mcnemar_z(&d).unwrap();
+            assert!(close(r.statistic, chi2, 1e-9), "{b} {c}: {}", r.statistic);
+            assert!(((r.p - p) / p).abs() < 1e-6, "{b} {c}: {}", r.p);
+            assert_eq!(r.n, b + c);
+            assert_eq!(r.z < 0.0, b > c);
+        }
+        // Baseline pass rates: Σd = −2 + 6/7, Σd² = 2 + 6 · 1/49.
+        let d = [
+            -1.0,
+            -1.0,
+            1.0 / 7.0,
+            1.0 / 7.0,
+            1.0 / 7.0,
+            1.0 / 7.0,
+            1.0 / 7.0,
+            1.0 / 7.0,
+        ];
+        let want = (-2.0 + 6.0 / 7.0) / (2.0f64 + 6.0 / 49.0).sqrt();
+        assert!(close(mcnemar_z(&d).unwrap().z, want, 1e-12));
+        assert!(close(
+            signed_share(&d).unwrap(),
+            (-2.0 + 6.0 / 7.0) / (2.0 + 6.0 / 7.0),
+            1e-12
+        ));
+        assert_eq!(signed_share(&[1.0, 1.0, -1.0, 0.0]), Some(1.0 / 3.0));
+        assert!(mcnemar_z(&[0.0]).is_none() && signed_share(&[0.0]).is_none());
+    }
+
+    #[test]
     fn mde_matches_statsmodels() {
         // (norm.ppf(1 - α/2) + norm.ppf(0.8)) / sqrt(n) with scipy.stats (SciPy 1.18.1).
         // statsmodels NormalIndPower().solve_power(nobs1=n, alpha=α/2, power=0.8, ratio=0,
@@ -1161,6 +1277,25 @@ mod tests {
         assert_eq!(levenshtein(&b, &a), Some(4), "symmetric");
         let long = vec![0u32; LEVENSHTEIN_MAX + 1];
         assert_eq!(levenshtein(&long, &[0]), None);
+    }
+
+    #[test]
+    fn wasserstein_matches_scipy() {
+        // scipy.stats.wasserstein_distance (SciPy 1.18.1); the last value divided by numpy's
+        // population standard deviation of the first sample, Evidently's normed distance.
+        assert_eq!(wasserstein(&[0.0, 1.0, 3.0], &[5.0, 6.0, 8.0]), Some(5.0));
+        assert!(close(
+            wasserstein(&[3.4, 3.9, 7.5, 7.8], &[4.5, 1.4]).unwrap(),
+            2.7,
+            1e-12
+        ));
+        let x: Vec<f64> = (0..1000).map(|i| (i % 100) as f64).collect();
+        let y: Vec<f64> = x.iter().map(|v| v + 30.0).collect();
+        let w = wasserstein(&x, &y).unwrap();
+        assert!(close(w, 30.0, 1e-9));
+        assert!(close(w / std_dev_population(&x), 1.0392824499629925, 1e-9));
+        assert_eq!(wasserstein(&x, &x), Some(0.0));
+        assert!(wasserstein(&[], &[1.0]).is_none());
     }
 
     #[test]

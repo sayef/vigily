@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::drift::{BehaviourDrift, DriftConfig, FeatureDrift, Level, SuiteRun};
+use crate::drift::{BehaviourDrift, DriftConfig, FeatureDrift, Level, ScoreMeta, SuiteRun};
 use crate::model::RunStatus;
 
 /// An item as given by the user.
@@ -239,6 +239,10 @@ pub struct Alert {
     /// The suite's name for people (its target's model or name), for routing rules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suite_name: Option<String>,
+    /// Drift alerts: how many runs in a row, up to this one, drifted on the same score or feature.
+    /// Rules with `consecutive` hold an alert back until this reaches their count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consecutive: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -532,6 +536,15 @@ pub struct Verdict {
     pub delta: f64,
     pub p: Option<f64>,
     pub regressions: usize,
+    /// See [`BehaviourDrift`] for the fields below; engines before 0.1.0-beta.3 do not send them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p_adjusted: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect_size: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mde: Option<f64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub insufficient: bool,
 }
 
 /// One suite in `GET suites`.
@@ -566,6 +579,11 @@ pub struct HistoryPoint {
     pub drifted: bool,
     pub p: Option<f64>,
     pub regressions: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p_adjusted: Option<f64>,
+    /// The run neither drifted nor had enough evidence to call it unchanged.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub insufficient: bool,
 }
 
 /// The behaviour-drift verdict of the selected run, with the inputs of its regressed items.
@@ -590,6 +608,9 @@ pub struct SuiteDetail {
     pub runs: Vec<SuiteRun>,
     pub baseline: Baseline,
     pub config: DriftConfig,
+    /// What the evaluators declare about each score.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub score_meta: BTreeMap<String, ScoreMeta>,
     /// Score history by score name (the newest 120 finished runs).
     pub history: BTreeMap<String, Vec<HistoryPoint>>,
     pub selected: Option<String>,
@@ -603,6 +624,23 @@ pub struct Thresholds {
     pub psi_drift: f64,
     pub js_moderate: f64,
     pub js_drift: f64,
+    /// The false discovery rate across features. Engines before 0.1.0-beta.3 do not send this
+    /// and the fields below.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub q: Option<f64>,
+    /// Values needed on each side; fewer make the feature `insufficient`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_values: Option<usize>,
+    /// The normed Wasserstein distance below which a numeric shift does not count (more than
+    /// 1 000 values on each side).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wasserstein: Option<f64>,
+    /// Categories below this share on both sides are grouped as `(other)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rare_share: Option<f64>,
+    /// The share of features at `drift` from which a data-drift alert is critical.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub critical_share: Option<f64>,
 }
 
 /// `GET suites/{key}/data-drift`.

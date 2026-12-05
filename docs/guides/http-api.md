@@ -206,13 +206,15 @@ never the value. E-mail settings are `host`, `port` (587, 465 or 25 by default),
 | `PUT /api/v1/notifications/rules` | admin | `{version, rules}` → the saved rules with the next version; 409 `conflict` when they changed since `version` |
 
 Each rule is `{name?, match: {kinds?, severities?, experiment?, suite?, schedule?}, channels,
-stop?}`. `kinds` are alert kinds (`behaviour_drift`, `data_drift`, `schedule_failed`),
+stop?, consecutive?}`. `kinds` are alert kinds (`behaviour_drift`, `data_drift`, `schedule_failed`),
 `severities` are `warning` and `critical`, and `experiment`, `suite` (its name or key) and
 `schedule` are glob patterns (`*` any characters, `?` one); a field left out matches every alert.
 Every matching rule adds its channels; after the list, the alert also goes to every channel marked
 `default`, unless a matching rule has `stop: true`. Disabled channels get nothing. A configured
 `[alerts] webhook` is the read-only channel `config` (`source: config`): rules can name it, and
-`PATCH` and `DELETE` answer 409.
+`PATCH` and `DELETE` answer 409. `consecutive` (1 to 100) holds a drift alert back from the rule's
+channels until that many runs in a row drifted on the same score or feature; each drift alert
+carries the count as `consecutive`, and a held alert still counts as matched for `stop`.
 
 `GET /api/v1/alerts` adds `deliveries: {sent, failed, pending}` to each alert that was queued for
 a channel, and `experiment` and `suite_name` to alerts of a suite. A delivery is retried after no answer, a 5xx, 408 or 429 (five attempts over about eight
