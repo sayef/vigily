@@ -377,3 +377,149 @@ async fn imported_prompts_are_read_only() {
     assert_eq!(st, StatusCode::CONFLICT, "{v}");
     assert_eq!(v["error"]["code"], "prompt_imported");
 }
+
+/// An eval run (or another run) that used `prompt` at `version`, with one score.
+async fn linked_run(
+    store: &Arc<dyn vigily_core::Store>,
+    kind: &str,
+    target: Value,
+    prompt: &str,
+    version: u32,
+    created_at: i64,
+    score: f64,
+) {
+    let w = store
+        .create_run(vigily_core::NewRun {
+            name: Some(format!("{kind} v{version} {created_at}")),
+            experiment: Some("support-nightly".into()),
+            kind: Some(kind.into()),
+            target: Some(target),
+            created_at: Some(created_at),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let mut params =
+        json!({"__prompt__": {"name": prompt, "version": version, "content_hash": "0123"}});
+    if kind == "eval" {
+        params["__eval__"] =
+            json!({"dataset": {"name": "support", "version": 1, "digest": "d", "items": 3}});
+    }
+    w.set_params(&params).unwrap();
+    w.track("eval/exact_match", score, Default::default())
+        .unwrap();
+    w.finish(vigily_core::RunStatus::Finished, None)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn runs_suites_and_traces_link_to_prompt_versions() {
+    let store: Arc<dyn vigily_core::Store> = Arc::new(MemoryStore::new());
+    // The target reference names the version, yet the runs share one prompt suite.
+    for (i, v) in [1, 1, 2].into_iter().enumerate() {
+        let target = json!({"model": "example-model", "prompt": format!("support/answer@{v}")});
+        linked_run(
+            &store,
+            "eval",
+            target,
+            "support/answer",
+            v,
+            1_000 + i as i64,
+            0.9 - 0.1 * v as f64,
+        )
+        .await;
+    }
+    linked_run(
+        &store,
+        "training",
+        json!("tuning"),
+        "support/answer",
+        2,
+        2_000,
+        0.5,
+    )
+    .await;
+    linked_run(&store, "eval", json!("other"), "summarise", 1, 3_000, 0.7).await;
+    let state = AppState::with_options(
+        store,
+        Arc::new(MemoryRecords::new()),
+        Config::default(),
+        EngineOptions::default(),
+    );
+    state.catalog.refresh().await.unwrap();
+    let app = router(state);
+
+    // Spans name versions with vigily's attributes, Langfuse's, or the span's own field.
+    let spans = json!({"spans": [
+        {"trace_id": "t1", "span_id": "a", "name": "llm", "start_time": 1,
+         "attributes": {"vigily.prompt.name": "support/answer", "vigily.prompt.version": 2}},
+        {"trace_id": "t1", "span_id": "b", "name": "llm", "start_time": 2,
+         "prompt": {"name": "support/answer", "version": 2}},
+        {"trace_id": "t2", "span_id": "c", "name": "llm", "start_time": 3,
+         "attributes": {"langfuse.observation.prompt.name": "support/answer",
+                        "langfuse.observation.prompt.version": "1"}}
+    ]});
+    let (st, v) = send(&app, "POST", "/api/v1/traces/ingest", "", Some(spans)).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let (_, v) = send(&app, "GET", "/api/v1/traces/t1", "", None).await;
+    assert_eq!(
+        v["trace"]["prompts"],
+        json!([{"name": "support/answer", "version": 2}]),
+        "{v}"
+    );
+
+    let (st, v) = send(
+        &app,
+        "GET",
+        "/api/v1/prompts/support%2Fanswer/links",
+        "",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(
+        v["versions"],
+        json!([
+            {"version": 2, "eval_runs": 1, "runs": 1, "traces": 1},
+            {"version": 1, "eval_runs": 2, "runs": 0, "traces": 1}
+        ])
+    );
+    let suites = v["suites"].as_array().unwrap();
+    assert_eq!(suites.len(), 1, "{v}");
+    assert_eq!(suites[0]["prompt"], "support/answer");
+    assert_eq!(suites[0]["dataset"], "support");
+    assert_eq!(suites[0]["versions"], json!([1, 2]));
+    let suite_runs: Vec<_> = suites[0]["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["version"].clone())
+        .collect();
+    assert_eq!(suite_runs, [json!(1), json!(1), json!(2)]);
+    assert_eq!(suites[0]["runs"][2]["scores"]["exact_match"], 0.7);
+    let kinds: Vec<_> = v["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["kind"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(kinds, ["training", "eval", "eval", "eval"], "newest first");
+
+    let (_, v) = send(
+        &app,
+        "GET",
+        "/api/v1/prompts/support%2Fanswer/links?version=1",
+        "",
+        None,
+    )
+    .await;
+    assert_eq!(v["versions"].as_array().unwrap().len(), 1);
+    assert_eq!(v["runs"].as_array().unwrap().len(), 2);
+    assert_eq!(v["suites"][0]["versions"], json!([1]));
+    let (_, v) = send(&app, "GET", "/api/v1/prompts/nothing/links", "", None).await;
+    assert_eq!(
+        v,
+        json!({"name": "nothing", "versions": [], "suites": [], "runs": []})
+    );
+}

@@ -1,0 +1,85 @@
+{
+  "name": "support/answer",
+  "versions": [
+    {
+      "version": 2,
+      "eval_runs": 1,
+      "runs": 1,
+      "traces": 14
+    },
+    {
+      "version": 1,
+      "eval_runs": 1,
+      "runs": 0,
+      "traces": 3
+    }
+  ],
+  "suites": [
+    {
+      "key": "d1a5d1a5e0b2",
+      "experiment": "support-nightly",
+      "dataset": "support",
+      "prompt": "support/answer",
+      "versions": [
+        1,
+        2
+      ],
+      "scores": [
+        "exact_match"
+      ],
+      "runs": [
+        {
+          "run_id": "0193a1b2c3d47e5f8a9b0c1d2e3f4a5b",
+          "name": "example-model 2026-12-01 02:00",
+          "created_at": 1796090400000000,
+          "status": "finished",
+          "version": 1,
+          "dataset_version": 3,
+          "scores": {
+            "exact_match": 0.91
+          }
+        },
+        {
+          "run_id": "0193a6d8e9f07a1b8c2d3e4f5a6b7c8d",
+          "name": "example-model 2026-12-02 02:00",
+          "created_at": 1796176800000000,
+          "status": "finished",
+          "version": 2,
+          "dataset_version": 3,
+          "scores": {
+            "exact_match": 0.84
+          }
+        }
+      ]
+    }
+  ],
+  "runs": [
+    {
+      "run_id": "0193a7e9f0a17b2c8d3e4f5a6b7c8d9e",
+      "name": "tune retrieval",
+      "kind": "training",
+      "experiment": "support-tuning",
+      "created_at": 1796180000000000,
+      "status": "running",
+      "version": 2
+    },
+    {
+      "run_id": "0193a6d8e9f07a1b8c2d3e4f5a6b7c8d",
+      "name": "example-model 2026-12-02 02:00",
+      "kind": "eval",
+      "experiment": "support-nightly",
+      "created_at": 1796176800000000,
+      "status": "finished",
+      "version": 2
+    },
+    {
+      "run_id": "0193a1b2c3d47e5f8a9b0c1d2e3f4a5b",
+      "name": "example-model 2026-12-01 02:00",
+      "kind": "eval",
+      "experiment": "support-nightly",
+      "created_at": 1796090400000000,
+      "status": "finished",
+      "version": 1
+    }
+  ]
+}

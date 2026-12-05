@@ -29,8 +29,8 @@ use crate::notifications::{
     TestResult,
 };
 use crate::prompts::{
-    NewPromptVersion, Prompt, PromptDeleted, PromptEvents, PromptQuery, PromptVersion,
-    PromptVersions, Prompts, PromptsQuery, SetLabel,
+    LinksQuery, NewPromptVersion, Prompt, PromptDeleted, PromptEvents, PromptLinks, PromptQuery,
+    PromptVersion, PromptVersions, Prompts, PromptsQuery, SetLabel,
 };
 use crate::runs::{
     CreateRun, CreatedRun, DeleteRuns, Deleted, FinishRun, Flushed, Meta, Optimized, PointsQuery,
@@ -808,6 +808,13 @@ impl Client {
     /// `GET prompts/{name}/events`: versions created and labels moved, newest first.
     pub async fn prompt_events(&self, name: &str) -> Result<PromptEvents> {
         self.get(&format!("/prompts/{}/events", seg(name))).await
+    }
+
+    /// `GET prompts/{name}/links`: runs, prompt suites and trace counts per version (one
+    /// version with `query.version`).
+    pub async fn prompt_links(&self, name: &str, query: &LinksQuery) -> Result<PromptLinks> {
+        self.get_query(&format!("/prompts/{}/links", seg(name)), query)
+            .await
     }
 
     /// `PUT prompts/{name}/labels/{label}`: points `label` at `version` (ingest).

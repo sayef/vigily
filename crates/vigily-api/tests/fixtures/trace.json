@@ -22,6 +22,12 @@
       "example-embed",
       "example-small"
     ],
+    "prompts": [
+      {
+        "name": "support/answer",
+        "version": 7
+      }
+    ],
     "payloads": "truncated",
     "chunks": 1,
     "run_name": "assistant-traces",
@@ -44,7 +50,11 @@
       "output": "Synthetic answer.",
       "usage": null,
       "cost": null,
-      "payloads": "truncated"
+      "payloads": "truncated",
+      "prompt": {
+        "name": "support/answer",
+        "version": 7
+      }
     },
     {
       "span_id": "300c8e1e433eb19a",

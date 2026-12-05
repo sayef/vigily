@@ -140,6 +140,7 @@ newest version and cannot be set. The `vigily prompts` commands use these routes
 | `GET /api/v1/prompts/{name}?version=&label=` | read | one version; neither parameter means `production` when it is set, else the newest version |
 | `GET /api/v1/prompts/{name}/versions` | read | `{prompt, versions}`: the head and each version's `{version, labels, model?, commit_message?, author?, created_at, content_hash, changes?}`, newest first |
 | `GET /api/v1/prompts/{name}/events` | read | `{name, events}`: each `{at, principal, action, version, label?, previous?}`, newest first |
+| `GET /api/v1/prompts/{name}/links?version=` | read | `{name, versions, suites, runs}`: per version `{version, eval_runs, runs, traces}` (newest first, only versions with a link), the prompt suites, and every linked run `{run_id, name, kind, experiment?, created_at, status, version}`, newest first |
 | `PUT /api/v1/prompts/{name}/labels/{label}` | ingest | `{version}` → the head with the label moved |
 | `DELETE /api/v1/prompts/{name}/labels/{label}` | ingest | removes a label → the head |
 | `DELETE /api/v1/prompts/{name}` | admin | the prompt, its versions and its events → `{name, versions}` |
@@ -170,6 +171,16 @@ label pointed at before, when it moved), `unlabelled`, or `deleted` (a version r
 import's source). New versions, label moves and deletions are also written to the
 [audit trail](#secrets-and-the-audit-trail) as `prompt.created`, `prompt.labelled`, `prompt.unlabelled` and
 `prompt.deleted`, with targets such as `support/answer@8` and `support/answer@8 production`.
+
+**Links.** A run links to a version through the reserved parameter `__prompt__ = {name, version,
+content_hash?}` (the SDK's `evaluate(prompt=...)` and `run.link_prompt(...)` set it). Eval runs
+that share an experiment, a dataset and a prompt name form a **prompt suite** `{key, experiment?,
+dataset?, prompt, versions, scores, runs}`, whatever their target reference; each run lists its
+`version`, `dataset_version` and the last value of each `eval/<score>` metric. Archived runs are
+left out. A span links through its `prompt: {name, version}` field or the attributes
+`vigily.prompt.name` and `vigily.prompt.version` (Langfuse's `langfuse.observation.prompt.*` and
+`langfuse.prompt.*` names work too); trace summaries list up to 8 distinct versions as `prompts`.
+Links are computed from runs and traces, so they stay readable after a prompt is deleted.
 
 Prompts with `source: langfuse` are imported by a connector and read-only: pushes and label
 changes answer 409 `prompt_imported`.

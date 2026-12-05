@@ -307,6 +307,7 @@ class Span:
         "output",
         "parent_id",
         "project",
+        "prompt",
         "provider",
         "run_id",
         "span_id",
@@ -344,6 +345,7 @@ class Span:
         self.input: Any = None
         self.output: Any = None
         self.usage: dict[str, int] | None = None
+        self.prompt: dict[str, Any] | None = None
         self._token: contextvars.Token[Span | None] | None = None
         self._ended = False
 
@@ -357,6 +359,17 @@ class Span:
         self.model = model
         if provider is not None:
             self.provider = provider
+
+    def set_prompt(self, prompt: Any) -> None:
+        """Links the span to the prompt version it used: a :class:`vigily.prompts.PromptVersion`,
+        ``"name@3"`` or ``{"name", "version"}`` (resolve a label with ``vigily.prompts.get``
+        first). The engine lists the version on the trace, and counts the trace on the prompt's
+        page. Spans from other instrumentation link through the attributes
+        ``vigily.prompt.name`` and ``vigily.prompt.version``, or Langfuse's
+        ``langfuse.observation.prompt.name`` and ``langfuse.observation.prompt.version``."""
+        from vigily import prompts
+
+        self.prompt = prompts.span_link(prompt)
 
     def set_usage(
         self,
@@ -416,6 +429,7 @@ class Span:
             "input": self.input,
             "output": self.output,
             "usage": self.usage,
+            "prompt": self.prompt,
         }
         return {k: v for k, v in d.items() if v is not None and v != {}}
 
@@ -459,6 +473,7 @@ class _Trace:
         provider: str | None,
         attributes: Mapping[str, Any] | None,
         capture: bool,
+        prompt: Any = None,
     ) -> None:
         self.name = name
         self.kind = kind
@@ -468,6 +483,12 @@ class _Trace:
         self.provider = provider
         self.attributes = dict(attributes or {})
         self.capture = capture
+        # Checked now, so a bad prompt fails where it is named rather than when a span starts.
+        self.prompt = None
+        if prompt is not None:
+            from vigily import prompts
+
+            self.prompt = prompts.span_link(prompt)
 
     def _start(self, name: str | None = None) -> Span:
         span = self._make(name)
@@ -491,6 +512,8 @@ class _Trace:
             span.provider = self.provider
         if self.attributes:
             span.set_attributes(self.attributes)
+        if self.prompt is not None:
+            span.prompt = dict(self.prompt)
         return span
 
     @staticmethod
@@ -675,6 +698,7 @@ def trace(
     provider: str | None = None,
     attributes: Mapping[str, Any] | None = None,
     capture: bool = True,
+    prompt: Any = None,
 ) -> Any:
     """Records a span: ``with vigily.trace("name") as span:``, ``async with``, or as a decorator
     (``@vigily.trace``, ``@vigily.trace(kind="tool")``).
@@ -685,11 +709,12 @@ def trace(
     on the run's page and deleted with it; children inherit it. Inside ``evaluate()`` traces are
     linked to the eval run and item automatically. ``project`` picks the server's payload policy
     (the run's experiment by default). As a decorator, the arguments and return value are recorded
-    as input and output unless ``capture=False``.
+    as input and output unless ``capture=False``. ``prompt`` links the span to the prompt version
+    it used (see :meth:`Span.set_prompt`).
     """
     if callable(name):
-        return _Trace(None, kind, run, project, model, provider, attributes, capture)(name)
-    return _Trace(name, kind, run, project, model, provider, attributes, capture)
+        return _Trace(None, kind, run, project, model, provider, attributes, capture, prompt)(name)
+    return _Trace(name, kind, run, project, model, provider, attributes, capture, prompt)
 
 
 class _EvalItem:
