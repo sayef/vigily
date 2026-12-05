@@ -18,6 +18,10 @@
 //! did not finish and are hidden. Writes are not serialised here: the engine holds one lock
 //! around every change to the registry.
 //!
+//! Connectors import versions with [`import_version`], keeping the source's version numbers
+//! (which may have gaps where versions were deleted upstream), set labels and tags to the
+//! source's with [`sync_head`], and mark versions deleted upstream with [`mark_deleted`].
+//!
 //! A push whose content hash equals the newest version's makes no version. I compare with the
 //! newest version only, so going back to an older text is a new version (with its own number
 //! and events), which keeps the history in the order things happened.
@@ -333,6 +337,7 @@ pub async fn resolve(rs: &dyn RecordStore, name: &str, q: &PromptQuery) -> Resul
     };
     let mut v = stored_version(rs, &p, version).await?;
     v.labels = p.labels_of(v.version);
+    v.upstream_deleted = p.upstream_deleted.contains(&v.version);
     Ok(v)
 }
 
@@ -354,6 +359,7 @@ pub async fn versions(rs: &dyn RecordStore, name: &str) -> Result<PromptVersions
             created_at: v.created_at,
             content_hash: v.content_hash,
             changes: v.changes,
+            upstream_deleted: p.upstream_deleted.contains(&v.version),
         });
     }
     versions.reverse();
@@ -465,6 +471,7 @@ pub async fn push(rs: &dyn RecordStore, req: NewPromptVersion, principal: &str) 
         connector: None,
         created_at: at,
         updated_at: at,
+        upstream_deleted: Vec::new(),
     });
     let mut events = Vec::new();
     let (mut version, created) = match newest {
@@ -485,10 +492,12 @@ pub async fn push(rs: &dyn RecordStore, req: NewPromptVersion, principal: &str) 
                 created_at: at,
                 source: PromptSource::Vigily,
                 upstream: None,
+                resolved: None,
                 content_hash: hash,
                 changes,
                 labels: Vec::new(),
                 created: None,
+                upstream_deleted: false,
             };
             events.push(PromptEvent {
                 at,
@@ -596,6 +605,296 @@ pub async fn delete(rs: &dyn RecordStore, name: &str) -> Result<u32> {
     }
     rs.flush().await?;
     Ok(p.latest_version)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Imports: versions a connector brings in from another prompt registry
+
+/// A version as a connector read it from its source.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImportedVersion {
+    /// The registry name (`langfuse/<connector>/<name>`).
+    pub name: String,
+    /// The source's version number, kept as it is.
+    pub version: u32,
+    pub template: Template,
+    /// The template with prompt references inlined, when the connector stores it.
+    pub resolved: Option<Template>,
+    pub model: Option<String>,
+    pub params: Map<String, Value>,
+    pub config: Map<String, Value>,
+    pub commit_message: Option<String>,
+    /// UTC microseconds at the source; the import time when unknown.
+    pub created_at: Option<i64>,
+    pub upstream: vigily_api::prompts::Upstream,
+}
+
+/// What [`import_version`] did.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Imported {
+    /// A new version was stored.
+    Created(Box<PromptVersion>),
+    /// The version was stored before with the same content: nothing changed.
+    Unchanged,
+    /// The version was stored before with other content. The stored version is kept.
+    Conflict { stored: String, upstream: String },
+}
+
+/// Whether connector `connector` may write imports to prompt `p`: never to a prompt pushed to
+/// vigily, and only to its own or an orphaned connector's (one that no longer exists, per
+/// `known`).
+pub fn check_owner(
+    p: &Prompt,
+    connector: &str,
+    known: &(dyn Fn(&str) -> bool + Sync),
+) -> Result<()> {
+    match (&p.source, p.connector.as_deref()) {
+        (PromptSource::Vigily, _) => Err(Error::Conflict(format!(
+            "prompt {} was pushed to vigily; an import does not write over it",
+            p.name
+        ))),
+        (_, Some(c)) if c == connector || !known(c) => Ok(()),
+        (_, other) => Err(Error::Conflict(format!(
+            "prompt {} is imported by another connector ({})",
+            p.name,
+            other.unwrap_or("unknown")
+        ))),
+    }
+}
+
+/// Stores version `iv.version` of an imported prompt when it is new. The identity is the name
+/// and the source's version number: a version stored before is never written again, whether or
+/// not its content still matches (a mismatch is answered as [`Imported::Conflict`] so the
+/// connector can log it). `known` tells whether a connector id still exists, so prompts of a
+/// deleted connector can be adopted by a new one under the same name.
+pub async fn import_version(
+    rs: &dyn RecordStore,
+    connector: &str,
+    source: PromptSource,
+    iv: ImportedVersion,
+    principal: &str,
+    known: &(dyn Fn(&str) -> bool + Sync),
+) -> Result<(Imported, Vec<PromptEvent>)> {
+    check_name(&iv.name).map_err(invalid)?;
+    check_template(&iv.template)?;
+    if let Some(r) = &iv.resolved {
+        check_template(r)?;
+    }
+    if iv.version == 0 {
+        return Err(invalid("version numbers start at 1"));
+    }
+    let kind = iv.template.kind();
+    let hash = content_hash(&iv.template, iv.model.as_deref(), &iv.params, &iv.config);
+    let existing = prompt(rs, &iv.name).await?;
+    if let Some(p) = &existing {
+        check_owner(p, connector, known)?;
+        if p.kind != kind {
+            return Err(Error::Conflict(format!(
+                "prompt {} is a {} prompt; version {} is {}",
+                p.name,
+                p.kind.as_str(),
+                iv.version,
+                kind.as_str()
+            )));
+        }
+        if let Some(v) = rs.get(&version_key(&iv.name, iv.version)).await? {
+            let stored: PromptVersion = from_value(v)?;
+            return Ok((
+                if stored.content_hash == hash {
+                    Imported::Unchanged
+                } else {
+                    Imported::Conflict {
+                        stored: stored.content_hash,
+                        upstream: hash,
+                    }
+                },
+                Vec::new(),
+            ));
+        }
+    }
+    let at = tick();
+    let mut p = existing.unwrap_or_else(|| Prompt {
+        name: iv.name.clone(),
+        kind,
+        latest_version: 0,
+        labels: Default::default(),
+        tags: Vec::new(),
+        source,
+        connector: Some(connector.to_string()),
+        created_at: at,
+        updated_at: at,
+        upstream_deleted: Vec::new(),
+    });
+    p.connector = Some(connector.to_string());
+    // The version before it, for the line changes: the highest stored number below it.
+    let mut before = None;
+    for (_, v) in rs.scan(&versions_prefix(&iv.name)).await? {
+        let v: PromptVersion = from_value(v)?;
+        if v.version < iv.version {
+            before = Some(v);
+        }
+    }
+    let resolved = iv.resolved.filter(|r| *r != iv.template);
+    let v = PromptVersion {
+        name: iv.name.clone(),
+        version: iv.version,
+        kind,
+        variables: iv.template.variables(),
+        changes: before.as_ref().map(|b| line_changes(b, &iv.template)),
+        template: iv.template,
+        model: iv.model.filter(|m| !m.trim().is_empty()),
+        params: iv.params,
+        config: iv.config,
+        commit_message: iv.commit_message.filter(|m| !m.trim().is_empty()),
+        author: None,
+        created_at: iv.created_at.unwrap_or(at),
+        source,
+        upstream: Some(iv.upstream),
+        resolved,
+        content_hash: hash,
+        labels: Vec::new(),
+        created: None,
+        upstream_deleted: false,
+    };
+    let events = vec![PromptEvent {
+        at,
+        principal: principal.to_string(),
+        action: PromptAction::Created,
+        version: v.version,
+        label: None,
+        previous: None,
+    }];
+    p.latest_version = p.latest_version.max(v.version);
+    p.upstream_deleted.retain(|d| *d != v.version);
+    p.updated_at = at;
+    write(rs, Some(&v), &events, &p).await?;
+    let mut answer = v;
+    answer.labels = p.labels_of(answer.version);
+    answer.created = Some(true);
+    Ok((Imported::Created(Box::new(answer)), events))
+}
+
+/// The version numbers stored for prompt `name`, in order; empty when it does not exist.
+pub async fn version_numbers(rs: &dyn RecordStore, name: &str) -> Result<Vec<u32>> {
+    let Some(p) = prompt(rs, name).await? else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for (_, v) in rs.scan(&versions_prefix(name)).await? {
+        let v: PromptVersion = from_value(v)?;
+        if v.version <= p.latest_version {
+            out.push(v.version);
+        }
+    }
+    Ok(out)
+}
+
+/// Sets an imported prompt's labels and tags to the source's: labels that point elsewhere move,
+/// labels the source no longer has are removed, and labels on versions that are not stored are
+/// skipped. The caller checks ownership first ([`check_owner`]). Returns the events (none when
+/// nothing changed).
+pub async fn sync_head(
+    rs: &dyn RecordStore,
+    name: &str,
+    connector: &str,
+    labels: &BTreeMap<String, u32>,
+    tags: Option<&[String]>,
+    principal: &str,
+) -> Result<Vec<PromptEvent>> {
+    let mut p = head(rs, name).await?;
+    // A connector that adopted the prompts of a deleted one takes them over.
+    let adopted = p.connector.as_deref() != Some(connector);
+    p.connector = Some(connector.to_string());
+    let stored: BTreeSet<u32> = version_numbers(rs, name).await?.into_iter().collect();
+    let at = tick();
+    let mut events = Vec::new();
+    let gone: Vec<(String, u32)> = p
+        .labels
+        .iter()
+        .filter(|(l, _)| !labels.contains_key(*l))
+        .map(|(l, v)| (l.clone(), *v))
+        .collect();
+    for (l, v) in gone {
+        p.labels.remove(&l);
+        events.push(PromptEvent {
+            at,
+            principal: principal.to_string(),
+            action: PromptAction::Unlabelled,
+            version: v,
+            label: Some(l),
+            previous: None,
+        });
+    }
+    for (l, v) in labels {
+        if check_label(l).is_err() || !stored.contains(v) || p.upstream_deleted.contains(v) {
+            continue;
+        }
+        events.extend(move_label(&mut p, l, *v, at, principal));
+    }
+    let mut tags_changed = false;
+    if let Some(tags) = tags {
+        let mut seen = BTreeSet::new();
+        let tags: Vec<String> = tags
+            .iter()
+            .filter(|t| !t.trim().is_empty() && t.chars().count() <= 64)
+            .filter(|t| seen.insert((*t).clone()))
+            .take(MAX_TAGS)
+            .cloned()
+            .collect();
+        tags_changed = tags != p.tags;
+        p.tags = tags;
+    }
+    if !events.is_empty() || tags_changed || adopted {
+        p.updated_at = at;
+        write(rs, None, &events, &p).await?;
+    }
+    Ok(events)
+}
+
+/// Marks versions of an imported prompt as deleted at the source. They stay readable; labels on
+/// them are removed. Versions already marked or not stored are skipped. Returns the events.
+pub async fn mark_deleted(
+    rs: &dyn RecordStore,
+    name: &str,
+    versions: &[u32],
+    principal: &str,
+) -> Result<Vec<PromptEvent>> {
+    let mut p = head(rs, name).await?;
+    let stored: BTreeSet<u32> = version_numbers(rs, name).await?.into_iter().collect();
+    let at = tick();
+    let mut events = Vec::new();
+    for v in versions {
+        if !stored.contains(v) || p.upstream_deleted.contains(v) {
+            continue;
+        }
+        let on: Vec<String> = p.labels_of(*v);
+        for l in on {
+            p.labels.remove(&l);
+            events.push(PromptEvent {
+                at,
+                principal: principal.to_string(),
+                action: PromptAction::Unlabelled,
+                version: *v,
+                label: Some(l),
+                previous: None,
+            });
+        }
+        p.upstream_deleted.push(*v);
+        events.push(PromptEvent {
+            at,
+            principal: principal.to_string(),
+            action: PromptAction::Deleted,
+            version: *v,
+            label: None,
+            previous: None,
+        });
+    }
+    if !events.is_empty() {
+        p.upstream_deleted.sort_unstable();
+        p.updated_at = at;
+        write(rs, None, &events, &p).await?;
+    }
+    Ok(events)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1065,10 +1364,12 @@ mod diffs {
             created_at: 0,
             source: PromptSource::Vigily,
             upstream: None,
+            resolved: None,
             content_hash: String::new(),
             changes: None,
             labels: Vec::new(),
             created: None,
+            upstream_deleted: false,
         }
     }
 
