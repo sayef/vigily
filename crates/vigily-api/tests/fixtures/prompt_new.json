@@ -1,0 +1,32 @@
+{
+  "name": "support/answer",
+  "template": [
+    {
+      "role": "system",
+      "content": "You answer questions about {{product}}. Keep answers under 80 words."
+    },
+    {
+      "placeholder": "history"
+    },
+    {
+      "role": "user",
+      "content": "{{ question }}"
+    }
+  ],
+  "kind": "chat",
+  "model": "example-model",
+  "params": {
+    "temperature": 0.2,
+    "max_tokens": 400
+  },
+  "config": {
+    "region": "eu"
+  },
+  "commit_message": "Shorter answers",
+  "labels": [
+    "staging"
+  ],
+  "tags": [
+    "support"
+  ]
+}

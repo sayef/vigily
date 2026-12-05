@@ -1,0 +1,29 @@
+{
+  "prompts": [
+    {
+      "name": "summarise",
+      "kind": "text",
+      "latest_version": 1,
+      "labels": {},
+      "tags": [],
+      "source": "vigily",
+      "created_at": 1796300000000000,
+      "updated_at": 1796300000000000
+    },
+    {
+      "name": "support/answer",
+      "kind": "chat",
+      "latest_version": 8,
+      "labels": {
+        "production": 7,
+        "staging": 8
+      },
+      "tags": [
+        "support"
+      ],
+      "source": "vigily",
+      "created_at": 1795000000000000,
+      "updated_at": 1796400000000000
+    }
+  ]
+}

@@ -7,6 +7,7 @@
 //! tests run them against an engine in the same process.
 
 pub mod notify;
+pub mod prompts;
 pub mod render;
 pub mod sync;
 
@@ -132,6 +133,11 @@ pub enum Command {
         #[command(subcommand)]
         action: notify::SecretsAction,
     },
+    /// The prompt registry: list, show and push prompt versions, move labels, read the history.
+    Prompts {
+        #[command(subcommand)]
+        action: prompts::PromptsAction,
+    },
 }
 
 /// The flags of `vigily up`, passed on to `vigily-engine`.
@@ -232,7 +238,12 @@ pub enum TokenAction {
 fn creates(c: &Command) -> bool {
     matches!(
         c,
-        Command::Open { .. } | Command::Env | Command::Schedules { .. }
+        Command::Open { .. }
+            | Command::Env
+            | Command::Schedules { .. }
+            | Command::Prompts {
+                action: prompts::PromptsAction::Push { .. }
+            }
     )
 }
 
@@ -334,6 +345,7 @@ pub async fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Rules { action } => notify::rules(&c, out, action).await,
         Command::Secrets { action } => notify::secrets(&c, out, action).await,
+        Command::Prompts { action } => prompts::prompts(&c, out, action).await,
     };
     code
 }

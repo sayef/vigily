@@ -1,0 +1,12 @@
+{
+  "cases": [
+    {"template": "Hello {{name}}", "variables": ["name"], "values": {"name": "Candidate A"}, "compiled": "Hello Candidate A"},
+    {"template": "{{ a }} and {{\tb\t}} and {{a}}", "variables": ["a", "b"], "values": {"a": "1", "b": "2"}, "compiled": "1 and 2 and 1"},
+    {"template": "{{{x}}}", "variables": ["x"], "values": {"x": "y"}, "compiled": "{y}"},
+    {"template": "{{}} {{ }} {{1x}} {{a b}} {x} {{a", "variables": [], "values": {}, "compiled": "{{}} {{ }} {{1x}} {{a b}} {x} {{a"},
+    {"template": "{{user.name}} / {{item-id}} / {{_private}}", "variables": ["user.name", "item-id", "_private"], "values": {"user.name": "u", "item-id": "i", "_private": "p"}, "compiled": "u / i / p"},
+    {"template": "{{ x\n}}", "variables": [], "values": {}, "compiled": "{{ x\n}}"},
+    {"template": "café {{v}} {{v}}", "variables": ["v"], "values": {"v": "{{v}}"}, "compiled": "café {{v}} {{v}}"},
+    {"template": "no variables", "variables": [], "values": {}, "compiled": "no variables"}
+  ]
+}

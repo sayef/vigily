@@ -28,6 +28,10 @@ use crate::notifications::{
     Channel, ChannelDeleted, ChannelPatch, Channels, Deliveries, NewChannel, Rules, RulesUpdate,
     TestResult,
 };
+use crate::prompts::{
+    NewPromptVersion, Prompt, PromptDeleted, PromptEvents, PromptQuery, PromptVersion,
+    PromptVersions, Prompts, PromptsQuery, SetLabel,
+};
 use crate::runs::{
     CreateRun, CreatedRun, DeleteRuns, Deleted, FinishRun, Flushed, Meta, Optimized, PointsQuery,
     PurgeRequest, PurgeSummary, ResumedRun, RunDetail, RunFields, RunParams, RunRow, RunSeries,
@@ -773,6 +777,62 @@ impl Client {
     /// `GET audit`: configuration changes, newest first (admin).
     pub async fn audit(&self, query: &AuditQuery) -> Result<AuditLog> {
         self.get_query("/audit", query).await
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Prompts
+
+    /// `GET prompts`: prompts matching the filters, by name.
+    pub async fn prompts(&self, query: &PromptsQuery) -> Result<Prompts> {
+        self.get_query("/prompts", query).await
+    }
+
+    /// `POST prompts`: pushes a version (ingest). `created` in the answer is false when the
+    /// content equals the newest version's, which is then answered unchanged.
+    pub async fn push_prompt(&self, req: &NewPromptVersion) -> Result<PromptVersion> {
+        self.post("/prompts", req).await
+    }
+
+    /// `GET prompts/{name}`: a version by number or label; `production`, else the newest, when
+    /// the query names neither.
+    pub async fn prompt(&self, name: &str, query: &PromptQuery) -> Result<PromptVersion> {
+        self.get_query(&format!("/prompts/{}", seg(name)), query)
+            .await
+    }
+
+    /// `GET prompts/{name}/versions`: the head and every version, newest first.
+    pub async fn prompt_versions(&self, name: &str) -> Result<PromptVersions> {
+        self.get(&format!("/prompts/{}/versions", seg(name))).await
+    }
+
+    /// `GET prompts/{name}/events`: versions created and labels moved, newest first.
+    pub async fn prompt_events(&self, name: &str) -> Result<PromptEvents> {
+        self.get(&format!("/prompts/{}/events", seg(name))).await
+    }
+
+    /// `PUT prompts/{name}/labels/{label}`: points `label` at `version` (ingest).
+    pub async fn set_prompt_label(&self, name: &str, label: &str, version: u32) -> Result<Prompt> {
+        self.call(
+            Method::PUT,
+            &format!("/prompts/{}/labels/{}", seg(name), seg(label)),
+            &SetLabel { version },
+        )
+        .await
+    }
+
+    /// `DELETE prompts/{name}/labels/{label}`: removes a label (ingest).
+    pub async fn remove_prompt_label(&self, name: &str, label: &str) -> Result<Prompt> {
+        self.read(self.request(
+            Method::DELETE,
+            self.url(&format!("/prompts/{}/labels/{}", seg(name), seg(label))),
+        ))
+        .await
+    }
+
+    /// `DELETE prompts/{name}`: the prompt, its versions and events (admin).
+    pub async fn delete_prompt(&self, name: &str) -> Result<PromptDeleted> {
+        self.read(self.request(Method::DELETE, self.url(&format!("/prompts/{}", seg(name)))))
+            .await
     }
 }
 
