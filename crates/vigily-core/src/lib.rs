@@ -10,6 +10,8 @@
 //! - [`chart`]: x axes, min/max-envelope downsampling onto a shared x array, group aggregation.
 //! - [`records`]: per-item records ([`records::RecordStore`]); [`evals`]: datasets, results, labels,
 //!   feature samples, schedule runs, alerts and baselines on top of it.
+//! - [`prompts`]: the prompt registry (heads, immutable versions, label events) on the record
+//!   store.
 //! - [`stats`] and [`drift`]: the tests and the behaviour- and data-drift verdicts.
 //! - [`traces`]: LLM traces (spans, token usage, cost) and their payload policy.
 
@@ -22,6 +24,7 @@ pub mod evals;
 mod kv0_store;
 pub mod memory;
 pub mod model;
+pub mod prompts;
 pub mod query;
 pub mod records;
 pub mod stats;
