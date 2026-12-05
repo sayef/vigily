@@ -130,3 +130,32 @@ fn routing_rules_keep_their_wire_shape() {
     same::<Rules>("rules");
     same::<RulesUpdate>("rules_update");
 }
+
+#[test]
+fn prompts_keep_their_wire_shape() {
+    use vigily_api::prompts::{
+        NewPromptVersion, PromptEvents, PromptVersion, PromptVersions, Prompts,
+    };
+    same::<Prompts>("prompts");
+    same::<PromptVersion>("prompt_version");
+    same::<PromptVersion>("prompt_version_text");
+    same::<PromptVersions>("prompt_versions");
+    same::<PromptEvents>("prompt_events");
+    same::<NewPromptVersion>("prompt_new");
+}
+
+/// The variable rules the Python SDK follows too (its tests read the same file).
+#[test]
+fn prompt_variables_follow_the_shared_cases() {
+    use vigily_api::prompts::{variables, Template};
+    let cases = fixture("prompt_variables");
+    for c in cases["cases"].as_array().unwrap() {
+        let template = c["template"].as_str().unwrap();
+        let want: Vec<String> = serde_json::from_value(c["variables"].clone()).unwrap();
+        assert_eq!(variables(template), want, "{template:?}");
+        assert_eq!(Template::Text(template.into()).variables(), want);
+    }
+    let v: vigily_api::prompts::PromptVersion =
+        serde_json::from_value(fixture("prompt_version")).unwrap();
+    assert_eq!(v.template.variables(), v.variables);
+}

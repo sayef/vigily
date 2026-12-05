@@ -1,0 +1,16 @@
+{
+  "name": "summarise",
+  "version": 1,
+  "kind": "text",
+  "template": "Summarise the ticket below in {{n}} bullet points.\n\n{{ticket}}",
+  "variables": [
+    "n",
+    "ticket"
+  ],
+  "params": {},
+  "config": {},
+  "author": "local",
+  "created_at": 1796300000000000,
+  "source": "vigily",
+  "content_hash": "ab7f08cb2e8a9b87e5c986f0b8a91835"
+}

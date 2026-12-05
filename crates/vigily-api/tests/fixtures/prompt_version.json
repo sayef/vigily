@@ -1,0 +1,44 @@
+{
+  "name": "support/answer",
+  "version": 8,
+  "kind": "chat",
+  "template": [
+    {
+      "role": "system",
+      "content": "You answer questions about {{product}}. Keep answers under 80 words."
+    },
+    {
+      "placeholder": "history"
+    },
+    {
+      "role": "user",
+      "content": "{{ question }}"
+    }
+  ],
+  "variables": [
+    "product",
+    "question"
+  ],
+  "model": "example-model",
+  "params": {
+    "temperature": 0.2,
+    "max_tokens": 400
+  },
+  "config": {
+    "region": "eu"
+  },
+  "commit_message": "Shorter answers",
+  "author": "token:ci",
+  "created_at": 1796400000000000,
+  "source": "vigily",
+  "content_hash": "9df5bf22555cd3ddb9ef62328a3fa421",
+  "changes": {
+    "from": 7,
+    "added": 1,
+    "removed": 1
+  },
+  "labels": [
+    "staging"
+  ],
+  "created": true
+}
