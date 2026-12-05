@@ -30,7 +30,18 @@ use std::sync::Arc;
 
 use chrono::{TimeZone, Utc};
 use chrono_tz::Tz;
-use croner::Cron;
+use croner::parser::{CronParser, Seconds, Year};
+use croner::{Cron, CronError};
+
+/// Parses a schedule's cron expression: five fields, as the configuration documents. croner 5
+/// accepts optional seconds and years by default; schedules keep the five-field syntax.
+pub fn parse_cron(pattern: &str) -> Result<Cron, CronError> {
+    CronParser::builder()
+        .seconds(Seconds::Disallowed)
+        .year(Year::Disallowed)
+        .build()
+        .parse(pattern)
+}
 use tokio::io::AsyncReadExt;
 use vigily_core::evals::{self, Alert, AlertKind, ScheduleRun, ScheduleRunStatus, Severity};
 use vigily_core::now_micros;
@@ -95,9 +106,7 @@ pub fn missed_summary(
 }
 
 fn parsed(cfg: &ScheduleConfig) -> (Cron, Tz) {
-    let cron = Cron::new(&cfg.cron)
-        .parse()
-        .expect("validated in Config::load");
+    let cron = parse_cron(&cfg.cron).expect("validated in Config::load");
     let tz: Tz = cfg.timezone.parse().expect("validated in Config::load");
     (cron, tz)
 }
@@ -630,6 +639,17 @@ async fn run_child(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn schedules_take_five_field_cron_only() {
+        assert!(parse_cron("0 2 * * *").is_ok());
+        assert!(parse_cron("*/15 9-17 * * 1-5").is_ok());
+        // A seconds field or a year field is refused, as it was with croner 2.
+        assert!(parse_cron("0 0 2 * * *").is_err());
+        assert!(parse_cron("0 2 * * * 2030").is_err());
+        assert!(parse_cron("not a cron").is_err());
+    }
+
     use super::*;
 
     #[test]
@@ -647,7 +667,7 @@ mod tests {
 
     #[test]
     fn fires_in_the_schedule_time_zone() {
-        let cron = Cron::new("0 2 * * *").parse().unwrap();
+        let cron = parse_cron("0 2 * * *").unwrap();
         let tz: Tz = "Europe/Berlin".parse().unwrap();
         // 02:00 in Berlin is 00:00 UTC in summer (UTC+2) and 01:00 UTC in winter (UTC+1).
         let summer = Utc
@@ -683,7 +703,7 @@ mod tests {
             (8, false, m.last().copied())
         );
         // A per-minute schedule down for 100 days: capped count, but the right latest fire.
-        let every_minute = Cron::new("* * * * *").parse().unwrap();
+        let every_minute = parse_cron("* * * * *").unwrap();
         let down = t - 100 * 86_400_000_000;
         let (n, capped, latest) = missed_summary(&every_minute, tz, down, t, 1000);
         assert_eq!((n, capped), (1000, true));
