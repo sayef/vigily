@@ -7,6 +7,14 @@ vigily itself never calls a model or holds an API key.
 Every evaluator has a name and a version. Both are stored with each score, so a change of
 evaluator shows in the audit trail. Built-ins are versioned by vigily; a custom evaluator's
 version is the one you give, or a hash of its source code.
+
+An evaluator can also tell drift detection how to read its score: whether higher is better, the
+value from which an item passes, the smallest change that counts (in the score's units or as a
+share of the baseline), and whether the score is a gate. Pass them to :func:`custom`, or to
+:meth:`Evaluator.configure` for a built-in::
+
+    ev.custom("latency_ms", measure, higher_is_better=False, min_effect_rel=0.05)
+    ev.exact_match().configure(gate=True, min_effect=0.01)
 """
 
 from __future__ import annotations
@@ -20,6 +28,9 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+#: The drift settings an evaluator may declare, recorded with each eval run.
+DRIFT_SETTINGS = ("higher_is_better", "pass_threshold", "min_effect", "min_effect_rel", "gate")
+
 
 @dataclass(frozen=True)
 class Score:
@@ -31,14 +42,61 @@ class Score:
 
 
 class Evaluator:
-    def __init__(self, name: str, version: str, kind: str, fn: Callable[..., Any]) -> None:
+    def __init__(
+        self,
+        name: str,
+        version: str,
+        kind: str,
+        fn: Callable[..., Any],
+        *,
+        higher_is_better: bool | None = None,
+        pass_threshold: float | None = None,
+        min_effect: float | None = None,
+        min_effect_rel: float | None = None,
+        gate: bool = False,
+    ) -> None:
         self.name, self.version, self.kind, self._fn = name, version, kind, fn
+        self.drift: dict[str, Any] = {}
+        self._set_drift(
+            higher_is_better=higher_is_better,
+            pass_threshold=pass_threshold,
+            min_effect=min_effect,
+            min_effect_rel=min_effect_rel,
+            gate=gate,
+        )
+
+    def _set_drift(self, **settings: Any) -> None:
+        for k, v in settings.items():
+            if k not in DRIFT_SETTINGS:
+                raise TypeError(f"unknown drift setting {k!r}; use one of {', '.join(DRIFT_SETTINGS)}")
+            if v is None or (k == "gate" and v is False):
+                self.drift.pop(k, None)
+                continue
+            if k in ("higher_is_better", "gate"):
+                if not isinstance(v, bool):
+                    raise TypeError(f"{k} must be True or False")
+            else:
+                if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+                    raise ValueError(f"{k} must be a finite number")
+                if k != "pass_threshold" and v < 0:
+                    raise ValueError(f"{k} must not be negative")
+                v = float(v)
+            self.drift[k] = v
+
+    def configure(self, **settings: Any) -> Evaluator:
+        """A copy of this evaluator with drift settings changed: ``higher_is_better``,
+        ``pass_threshold``, ``min_effect``, ``min_effect_rel`` (0.05 for 5 % of the baseline mean)
+        and ``gate``. ``None`` (or ``gate=False``) removes a setting."""
+        e = Evaluator(self.name, self.version, self.kind, self._fn)
+        e.drift = dict(self.drift)
+        e._set_drift(**settings)
+        return e
 
     def __call__(self, *, input: Any, output: Any, expected: Any, item: Any) -> Score:
         return as_score(self._fn(input=input, output=output, expected=expected, item=item))
 
-    def describe(self) -> dict[str, str]:
-        return {"name": self.name, "version": self.version, "kind": self.kind}
+    def describe(self) -> dict[str, Any]:
+        return {"name": self.name, "version": self.version, "kind": self.kind, **self.drift}
 
     def __repr__(self) -> str:
         return f"<Evaluator {self.name} {self.version}>"
@@ -76,7 +134,7 @@ def exact_match(*, case_sensitive: bool = True, strip: bool = True, name: str = 
             a, b = a.lower(), b.lower()
         return a == b
 
-    return Evaluator(name, "vigily/exact_match@1", "exact_match", f)
+    return Evaluator(name, "vigily/exact_match@1", "exact_match", f, higher_is_better=True)
 
 
 def contains(
@@ -91,7 +149,7 @@ def contains(
             needle, hay = needle.lower(), hay.lower()
         return needle in hay
 
-    return Evaluator(name, "vigily/contains@1", "contains", f)
+    return Evaluator(name, "vigily/contains@1", "contains", f, higher_is_better=True)
 
 
 def regex(pattern: str, *, flags: int = 0, name: str = "regex") -> Evaluator:
@@ -101,7 +159,7 @@ def regex(pattern: str, *, flags: int = 0, name: str = "regex") -> Evaluator:
     def f(*, output, **_):
         return compiled.search(_text(output)) is not None
 
-    return Evaluator(name, f"vigily/regex@1:{pattern}", "regex", f)
+    return Evaluator(name, f"vigily/regex@1:{pattern}", "regex", f, higher_is_better=True)
 
 
 def numeric(*, tolerance: float = 1e-6, relative: bool = False, name: str = "numeric") -> Evaluator:
@@ -117,7 +175,9 @@ def numeric(*, tolerance: float = 1e-6, relative: bool = False, name: str = "num
         limit = tolerance * abs(b) if relative else tolerance
         return Score(1.0 if err <= limit else 0.0, err <= limit, f"error {err:.6g}")
 
-    return Evaluator(name, f"vigily/numeric@1:{tolerance}{'r' if relative else ''}", "numeric", f)
+    return Evaluator(
+        name, f"vigily/numeric@1:{tolerance}{'r' if relative else ''}", "numeric", f, higher_is_better=True
+    )
 
 
 def json_schema(schema: Mapping[str, Any], *, name: str = "json_schema") -> Evaluator:
@@ -150,7 +210,7 @@ def json_schema(schema: Mapping[str, Any], *, name: str = "json_schema") -> Eval
         errs = errors(value)
         return Score(0.0 if errs else 1.0, not errs, "; ".join(errs[:3]) or None)
 
-    return Evaluator(name, f"vigily/json_schema@1:{digest}", "json_schema", f)
+    return Evaluator(name, f"vigily/json_schema@1:{digest}", "json_schema", f, higher_is_better=True)
 
 
 _TYPES = {
@@ -212,7 +272,17 @@ def _validate(v: Any, s: Mapping[str, Any], path: str) -> list[str]:
     return errs
 
 
-def custom(name: str, fn: Callable[..., Any], *, version: str | None = None) -> Evaluator:
+def custom(
+    name: str,
+    fn: Callable[..., Any],
+    *,
+    version: str | None = None,
+    higher_is_better: bool | None = None,
+    pass_threshold: float | None = None,
+    min_effect: float | None = None,
+    min_effect_rel: float | None = None,
+    gate: bool = False,
+) -> Evaluator:
     """Wraps your own function as an evaluator.
 
     ``fn`` is called with keyword arguments it accepts out of ``input``, ``output``, ``expected``
@@ -221,6 +291,19 @@ def custom(name: str, fn: Callable[..., Any], *, version: str | None = None) -> 
 
     The version defaults to a hash of the function's source, so editing the judge prompt in the
     function changes the recorded evaluator version.
+
+    The drift settings tell drift detection how to read the score:
+
+    - ``higher_is_better``: without it, names containing latency, error, loss, cost, toxicity,
+      hallucination or time count as lower-is-better and every other score as higher-is-better;
+    - ``pass_threshold``: the value from which an item passes when the score has no pass flag
+      (default 0.5);
+    - ``min_effect``: the smallest change that counts, in the score's units (default the engine's
+      ``[drift] min_effect``, 0.02);
+    - ``min_effect_rel``: the smallest change as a share of the baseline mean, for scores without a
+      fixed scale such as latency or cost (0.05 for 5 %);
+    - ``gate``: the score must not get worse; gates are corrected for each other by Holm's method
+      instead of the false discovery rate.
     """
     if version is None:
         try:
@@ -239,4 +322,14 @@ def custom(name: str, fn: Callable[..., Any], *, version: str | None = None) -> 
     def call(**kw):
         return fn(**(kw if takes_all else {k: v for k, v in kw.items() if k in accepted}))
 
-    return Evaluator(name, version, "custom", call)
+    return Evaluator(
+        name,
+        version,
+        "custom",
+        call,
+        higher_is_better=higher_is_better,
+        pass_threshold=pass_threshold,
+        min_effect=min_effect,
+        min_effect_rel=min_effect_rel,
+        gate=gate,
+    )

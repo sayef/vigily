@@ -22,8 +22,9 @@
 //! allow_private_networks = false      # server mode: webhooks to internal addresses
 //!
 //! [drift]
-//! alpha = 0.01
-//! min_effect = 0.02
+//! alpha = 0.01                        # each score's own p-value must be below this
+//! min_effect = 0.02                   # unless an evaluator declares its own
+//! q = 0.10                            # false discovery rate across a run's scores and features
 //!
 //! [tracing]
 //! payloads = "truncated"              # "full", "truncated" (default) or "metadata"
@@ -152,6 +153,10 @@ pub struct DriftSettings {
     pub alpha: f64,
     #[serde(default = "min_effect")]
     pub min_effect: f64,
+    /// The false discovery rate (Benjamini–Hochberg) across a run's scores, and across its
+    /// features.
+    #[serde(default = "q")]
+    pub q: f64,
 }
 
 fn alpha() -> f64 {
@@ -160,12 +165,16 @@ fn alpha() -> f64 {
 fn min_effect() -> f64 {
     0.02
 }
+fn q() -> f64 {
+    vigily_api::drift::DEFAULT_Q
+}
 
 impl Default for DriftSettings {
     fn default() -> Self {
         Self {
             alpha: alpha(),
             min_effect: min_effect(),
+            q: q(),
         }
     }
 }
@@ -283,6 +292,9 @@ impl Config {
             if !(w.starts_with("https://") || w.starts_with("http://")) {
                 return Err("alerts.webhook must be an http(s) URL".into());
             }
+        }
+        if !(0.0 < self.drift.q && self.drift.q < 1.0) {
+            return Err("drift.q must be between 0 and 1".into());
         }
         if !(0.0 < self.drift.alpha && self.drift.alpha < 1.0) {
             return Err("drift.alpha must be between 0 and 1".into());

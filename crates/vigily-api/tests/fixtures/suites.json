@@ -38,7 +38,8 @@
         "drifted": true,
         "delta": -0.11052322163433283,
         "p": 0.00039148053212967326,
-        "regressions": 33
+        "regressions": 33,
+        "p_adjusted": 0.00039148053212967326
       },
       {
         "score": "valid_label",
@@ -89,7 +90,10 @@
         "drifted": false,
         "delta": 0.0023515579071134675,
         "p": 0.0022784985190922313,
-        "regressions": 0
+        "regressions": 0,
+        "p_adjusted": 0.0022784985190922313,
+        "mde": 0.031,
+        "insufficient": true
       },
       {
         "score": "valid_label",

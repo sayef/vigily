@@ -159,8 +159,9 @@ webhook = "https://hooks.example.com/vigily"   # deprecated: a read-only webhook
 allow_private_networks = false           # server mode: allow webhooks to internal addresses
 
 [drift]
-alpha = 0.01                             # significance level for behaviour drift
-min_effect = 0.02                        # smallest drop in a score that counts
+alpha = 0.01                             # each score's own p-value must be below this
+min_effect = 0.02                        # smallest drop that counts, unless the evaluator declares one
+q = 0.10                                 # false discovery rate across a run's scores and features
 
 [tracing]                                # see the LLM tracing guide
 payloads = "truncated"                   # "full", "truncated" (default) or "metadata"
@@ -196,4 +197,4 @@ alerts go to internal services. A local engine allows any address, and so does `
 webhook`, which only the operator can set.
 
 See [scheduled evaluations](scheduled-evals.md) for what a schedule may run and how it is contained,
-and [drift methods](drift.md) for what `alpha` and `min_effect` control.
+and [drift methods](drift.md) for what `alpha`, `min_effect` and `q` control.

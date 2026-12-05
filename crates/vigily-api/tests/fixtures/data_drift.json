@@ -17,6 +17,7 @@
       },
       "js": null,
       "chi_squared": null,
+      "p_adjusted": 4.8564552819652444e-45,
       "level": "drift",
       "note": null,
       "bins": [
@@ -45,6 +46,7 @@
         "df": 2.0,
         "p": 0.6818772561436965
       },
+      "p_adjusted": 1.0,
       "level": "stable",
       "note": null,
       "bins": [
@@ -65,6 +67,11 @@
     "psi_moderate": 0.1,
     "psi_drift": 0.2,
     "js_moderate": 0.05,
-    "js_drift": 0.1
+    "js_drift": 0.1,
+    "q": 0.1,
+    "min_values": 100,
+    "wasserstein": 0.1,
+    "rare_share": 0.01,
+    "critical_share": 0.3
   }
 }
