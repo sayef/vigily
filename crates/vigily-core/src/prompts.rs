@@ -27,9 +27,9 @@ use std::collections::BTreeSet;
 use serde_json::{Map, Value};
 use unicode_normalization::UnicodeNormalization;
 use vigily_api::prompts::{
-    check_label, check_name, ChatEntry, NewPromptVersion, Prompt, PromptAction, PromptEvent,
-    PromptQuery, PromptSource, PromptVersion, PromptVersionSummary, PromptVersions, PromptsQuery,
-    Template, DEFAULT_LABEL,
+    check_label, check_name, ChatEntry, LineChanges, NewPromptVersion, Prompt, PromptAction,
+    PromptEvent, PromptQuery, PromptSource, PromptVersion, PromptVersionSummary, PromptVersions,
+    PromptsQuery, Template, DEFAULT_LABEL,
 };
 
 use crate::error::{Error, Result};
@@ -109,7 +109,27 @@ pub fn content_hash(
     blake3::hash(text.as_bytes()).to_hex()[..32].to_string()
 }
 
-/// Checks a template and returns its size in bytes of text.
+/// The template lines `next` adds and removes against version `prev` (a Myers line diff of
+/// [`Template::to_text`]).
+pub fn line_changes(prev: &PromptVersion, next: &Template) -> LineChanges {
+    let (a, b) = (prev.template.to_text(), next.to_text());
+    let diff = similar::TextDiff::from_lines(&a, &b);
+    let (mut added, mut removed) = (0, 0);
+    for c in diff.iter_all_changes() {
+        match c.tag() {
+            similar::ChangeTag::Insert => added += 1,
+            similar::ChangeTag::Delete => removed += 1,
+            similar::ChangeTag::Equal => {}
+        }
+    }
+    LineChanges {
+        from: prev.version,
+        added,
+        removed,
+    }
+}
+
+/// Checks a template.
 fn check_template(t: &Template) -> Result<()> {
     let size = match t {
         Template::Text(s) => s.len(),
@@ -441,7 +461,8 @@ pub async fn push(rs: &dyn RecordStore, req: NewPromptVersion, principal: &str) 
     let mut events = Vec::new();
     let (mut version, created) = match newest {
         Some(n) if n.content_hash == hash => (n, false),
-        _ => {
+        newest => {
+            let changes = newest.as_ref().map(|n| line_changes(n, &req.template));
             let v = PromptVersion {
                 name: req.name.clone(),
                 version: p.latest_version + 1,
@@ -457,7 +478,7 @@ pub async fn push(rs: &dyn RecordStore, req: NewPromptVersion, principal: &str) 
                 source: PromptSource::Vigily,
                 upstream: None,
                 content_hash: hash,
-                changes: None,
+                changes,
                 labels: Vec::new(),
                 created: None,
             };
@@ -623,6 +644,8 @@ mod tests {
         let v2 = c.version.unwrap();
         assert_eq!(v2.version, 2);
         assert_eq!(v2.labels, ["production"]);
+        let changes = v2.changes.unwrap();
+        assert_eq!((changes.from, changes.added, changes.removed), (1, 1, 1));
         let actions: Vec<_> = c.events.iter().map(|e| e.action).collect();
         assert_eq!(actions, [PromptAction::Created, PromptAction::Labelled]);
 
@@ -879,5 +902,54 @@ mod fixtures {
             let got = content_hash(&v.template, v.model.as_deref(), &v.params, &v.config);
             assert_eq!(v.content_hash, got, "{name}");
         }
+    }
+}
+
+#[cfg(test)]
+mod diffs {
+    use super::*;
+
+    fn version(t: Template) -> PromptVersion {
+        PromptVersion {
+            name: "p".into(),
+            version: 4,
+            kind: t.kind(),
+            variables: Vec::new(),
+            template: t,
+            model: None,
+            params: Map::new(),
+            config: Map::new(),
+            commit_message: None,
+            author: None,
+            created_at: 0,
+            source: PromptSource::Vigily,
+            upstream: None,
+            content_hash: String::new(),
+            changes: None,
+            labels: Vec::new(),
+            created: None,
+        }
+    }
+
+    #[test]
+    fn line_changes_count_added_and_removed_lines() {
+        let a = version(Template::Text("one\ntwo\nthree\n".into()));
+        let c = line_changes(&a, &Template::Text("one\n2\nthree\nfour\n".into()));
+        assert_eq!((c.from, c.added, c.removed), (4, 2, 1));
+        let chat = |s: &str| {
+            Template::Chat(vec![
+                ChatEntry::Message {
+                    role: "system".into(),
+                    content: s.into(),
+                },
+                ChatEntry::Placeholder {
+                    placeholder: "history".into(),
+                },
+            ])
+        };
+        let c = line_changes(&version(chat("Be brief.")), &chat("Be brief.\nCite."));
+        assert_eq!((c.added, c.removed), (1, 0));
+        let c = line_changes(&version(chat("x")), &chat("x"));
+        assert_eq!((c.added, c.removed), (0, 0));
     }
 }

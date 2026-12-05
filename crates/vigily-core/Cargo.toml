@@ -34,6 +34,8 @@ sha2.workspace = true
 # over the canonical content, with Unicode text in NFC first (unicode-normalization).
 blake3 = "1"
 unicode-normalization = "0.1"
+# Line diffs between prompt versions (Myers), and later the side-by-side diff and text checks.
+similar = { version = "3", default-features = false, features = ["text"] }
 tokio.workspace = true
 tracing.workspace = true
 
