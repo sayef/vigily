@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Activity, BellOff, CalendarX, ChevronDown, TriangleAlert } from "lucide-react";
+import { Activity, BellOff, CalendarX, ChevronDown, FileDiff, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { toast } from "sonner";
@@ -18,7 +18,10 @@ const KIND: Record<Alert["kind"], { label: string; icon: typeof Activity }> = {
   behaviour_drift: { label: "Behaviour drift", icon: Activity },
   data_drift: { label: "Input drift", icon: TriangleAlert },
   schedule_failed: { label: "Schedule failed", icon: CalendarX },
+  prompt_drift: { label: "Prompt change", icon: FileDiff },
 };
+/** Kinds from a newer engine. */
+const OTHER = { label: "Alert", icon: TriangleAlert };
 
 export function AlertsPage() {
   useTitle("Alerts");
@@ -85,7 +88,7 @@ export function AlertsPage() {
           </li>
         )}
         {list.map((a) => {
-          const k = KIND[a.kind];
+          const k = KIND[a.kind] ?? OTHER;
           const link = a.kind === "schedule_failed" && a.schedule ? `/schedules/${encodeURIComponent(a.schedule)}` : a.suite ? `/drift/${a.suite}${a.run_id ? `?run=${a.run_id}` : ""}` : null;
           return (
             <li key={a.id} className={cn("flex flex-wrap items-start gap-x-4 gap-y-2 border bg-card px-4 py-3", a.acknowledged_at && "opacity-70")}>

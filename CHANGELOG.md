@@ -113,7 +113,9 @@ All notable changes to vigily are documented here. The format follows
   the webhook document adds `prompt`, `from_version`, `to_version`, `level` and `behaviour`.
   Routing rules match prompts with a `prompt` glob.
 - Clients read alert kinds they do not know as `unknown`, so a newer engine's alerts do not break an
-  older command line. `vigily rules set` still refuses kinds it does not know.
+  older command line. `vigily rules set` still refuses kinds it does not know. The web app's Alerts
+  page names prompt changes, shows alerts of kinds it does not know, and the rules editor offers
+  `prompt_drift`.
 
 ## [0.1.0-beta.2](https://github.com/sayef/vigily/releases/tag/v0.1.0-beta.2) - 2026-11-20
 
