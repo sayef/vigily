@@ -96,6 +96,10 @@ pub struct Suite {
     /// What the evaluators of the newest run declare about each score.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub score_meta: BTreeMap<String, ScoreMeta>,
+    /// Item metadata keys each score is also compared by, per segment: the newest run's
+    /// `segment_by` and the engine's `[drift] segment_by`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub segment_by: Vec<String>,
 }
 
 /// An item whose verdict changed between the previous run and this one.
@@ -178,7 +182,39 @@ pub struct BehaviourDrift {
     pub previous_run: Option<String>,
     pub regressions: Vec<Flip>,
     pub fixed: Vec<Flip>,
+    /// The score within each segment of the items (`segment_by`), when segments are asked for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub segments: Vec<SegmentDrift>,
 }
+
+/// One score within one segment of the items: the items whose metadata `key` is `value`.
+/// Segments are compared like the whole run, on their matched items only, and corrected by
+/// Benjamini–Hochberg across every segment and score of the run.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SegmentDrift {
+    /// The item metadata key, such as `language`.
+    pub key: String,
+    /// Its value, such as `de`.
+    pub value: String,
+    pub score: String,
+    /// Matched items in the segment.
+    pub n: usize,
+    pub current_mean: f64,
+    pub baseline_mean: f64,
+    /// current − baseline.
+    pub delta: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test: Option<TestResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p_adjusted: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect_size: Option<f64>,
+    pub worse: bool,
+    pub drifted: bool,
+}
+
+/// A segment needs at least this many matched items to be compared.
+pub const MIN_SEGMENT: usize = 20;
 
 /// One bin or category of a distribution comparison, as shares of each sample.
 #[derive(Clone, Debug, Serialize, Deserialize)]

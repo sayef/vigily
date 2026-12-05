@@ -518,6 +518,7 @@ async fn schedules_start_now_and_are_followed_by_id() {
         keep_runs: 200,
         keep_days: 90,
         keep_output: 50,
+        prompt: None,
     };
     let dir = tempfile::tempdir().unwrap();
     let config = Config {

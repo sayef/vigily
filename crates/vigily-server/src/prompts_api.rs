@@ -299,6 +299,23 @@ async fn diff(
     let eff = prompt_drift::settings(&*s.records).await?.effective(&name);
     let pair = prompt_drift::pair_name(&head, from, to, &eff.watched_labels);
     let mut d = prompt_drift::compare_cached(&*s.records, &a, &b, &pair, &eff.thresholds).await?;
+    // Behavioural evidence, when a prompt suite evaluated both versions.
+    // Fresh runs: a diff asked for right after an evaluation should see it.
+    let snap = s.catalog.refresh().await?;
+    let checks = vigily_core::prompt_behaviour::behaviour(
+        &*s.records,
+        &snap,
+        &name,
+        from,
+        to,
+        &crate::monitor::drift_config(&s),
+        eff.window,
+    )
+    .await?;
+    if !checks.is_empty() {
+        d = prompt_drift::with_behaviour(d, checks);
+        prompt_drift::store(&*s.records, &d).await?;
+    }
     d.blocks = prompt_drift::diff_blocks(&a, &b);
     Ok(Json(d))
 }
@@ -349,7 +366,19 @@ async fn get_settings(State(s): State<Arc<AppState>>) -> ApiResult<PromptSetting
 /// The most per-prompt overrides the settings hold.
 const MAX_OVERRIDES: usize = 1000;
 
-fn check_settings(p: &PromptSettings) -> Result<(), ApiError> {
+fn check_settings(s: &AppState, p: &PromptSettings) -> Result<(), ApiError> {
+    if !(1..=100).contains(&p.window) {
+        return Err(bad("window must be between 1 and 100 runs"));
+    }
+    for (n, o) in &p.prompts {
+        for sched in o.schedules.iter().flatten() {
+            if !s.config.schedule.iter().any(|c| &c.name == sched) {
+                return Err(bad(format!(
+                    "prompt {n}: no schedule named {sched} in the configuration"
+                )));
+            }
+        }
+    }
     let thresholds = std::iter::once(("", &p.thresholds)).chain(
         p.prompts
             .iter()
@@ -410,9 +439,10 @@ async fn put_settings(
     let req: PromptSettings = parse(
         &bytes,
         "{\"version\", \"thresholds\"?: {\"text_moderate\", \"text_major\", \"temperature\"}, \
-         \"watched_labels\"?, \"alert_level\"?, \"notify_on\"?, \"cumulative_days\"?, \"prompts\"?}",
+         \"watched_labels\"?, \"alert_level\"?, \"notify_on\"?, \"cumulative_days\"?, \"window\"?, \
+         \"prompts\"?}",
     )?;
-    check_settings(&req)?;
+    check_settings(&s, &req)?;
     let _one = s.prompts_lock.lock().await;
     let current = prompt_drift::settings(&*s.records).await?;
     if current.version != req.version {

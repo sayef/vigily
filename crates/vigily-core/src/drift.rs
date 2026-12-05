@@ -20,7 +20,12 @@
 //!   `p < alpha` (0.01) and the adjusted p is below `q` (0.10; `alpha` for gates). A run that did not
 //!   drift but could not have detected a change of the minimum effect is `insufficient`;
 //! - direction and pass threshold: declared by the evaluator, else guessed from the score's name;
-//! - regressions: items that passed in the last baseline run and fail now.
+//! - regressions: items that passed in the last baseline run and fail now;
+//! - segments: with `segment_by` (the run's, or the engine's `[drift] segment_by`), each score is
+//!   also compared within each value of those item metadata keys that has at least 20 matched
+//!   items, corrected by Benjamini–Hochberg across every segment and score of the run. A segment
+//!   that drifts makes its score drift, so a regression in one language is not diluted by the
+//!   others.
 //!
 //! **Data drift** compares one run's sampled input features with the baseline runs' pooled samples:
 //! numeric features by PSI (stable below 0.1, moderate to 0.2, drift above) on up to 10 quantile
@@ -42,8 +47,8 @@ use crate::records::RecordStore;
 use crate::stats::{self, ZeroMethod};
 
 pub use vigily_api::drift::{
-    BehaviourDrift, Bin, DriftConfig, FeatureDrift, Flip, Level, ScoreMeta, Suite, SuiteRun,
-    TestResult,
+    BehaviourDrift, Bin, DriftConfig, FeatureDrift, Flip, Level, ScoreMeta, SegmentDrift, Suite,
+    SuiteRun, TestResult, MIN_SEGMENT,
 };
 
 /// The reserved parameter under which the SDK records what an eval run evaluated.
@@ -88,8 +93,32 @@ fn schedule_of(e: &RunEntry) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The item metadata keys an eval run asks its scores to be compared by (`__eval__.segment_by`).
+pub(crate) fn run_segment_by(e: &RunEntry) -> Vec<String> {
+    eval_meta(e)
+        .get("segment_by")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|k| !k.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Adds `keys` to every suite's `segment_by` (the engine's `[drift] segment_by`).
+pub fn add_segments(suites: &mut [Suite], keys: &[String]) {
+    for s in suites {
+        for k in keys {
+            if !s.segment_by.contains(k) {
+                s.segment_by.push(k.clone());
+            }
+        }
+    }
+}
+
 /// What the evaluators of an eval run declare about their scores, by score name.
-fn score_meta(e: &RunEntry) -> BTreeMap<String, ScoreMeta> {
+pub(crate) fn score_meta(e: &RunEntry) -> BTreeMap<String, ScoreMeta> {
     let number = |v: &Value, k: &str| {
         v.get(k)
             .and_then(Value::as_f64)
@@ -154,6 +183,7 @@ pub fn suites(snap: &Snapshot) -> Vec<Suite> {
             runs: vec![],
             scores: vec![],
             score_meta: BTreeMap::new(),
+            segment_by: vec![],
         });
         if schedule.is_some() {
             s.schedule = schedule.clone();
@@ -161,6 +191,7 @@ pub fn suites(snap: &Snapshot) -> Vec<Suite> {
         if newest_meta.get(&key).is_none_or(|t| *t <= e.run.created_at) {
             newest_meta.insert(key, e.run.created_at);
             s.score_meta = score_meta(e);
+            s.segment_by = run_segment_by(e);
         }
         let scores: BTreeMap<String, f64> = e
             .series
@@ -233,19 +264,19 @@ pub fn baseline_runs<'a>(
 
 /// One item's score in one run: value, pass verdict and the item's content hash.
 #[derive(Clone, Debug)]
-struct ItemScore {
+pub(crate) struct ItemScore {
     value: f64,
     passed: Option<bool>,
     hash: String,
 }
 
 /// Per-item scores of one run, by item id.
-type ItemScores = HashMap<String, ItemScore>;
+pub(crate) type ItemScores = HashMap<String, ItemScore>;
 
 /// Items matched across runs must have the same id and the same content.
 const MIN_PAIRS: usize = 10;
 
-fn item_scores(results: &[EvalResult], score: &str) -> ItemScores {
+pub(crate) fn item_scores(results: &[EvalResult], score: &str) -> ItemScores {
     results
         .iter()
         .filter_map(|r| {
@@ -314,9 +345,9 @@ pub fn min_effect(meta: &ScoreMeta, cfg: &DriftConfig, baseline_mean: f64) -> f6
 
 /// A verdict before the run's scores are corrected for each other, with the number of pairs that
 /// carry information (non-zero or discordant pairs; items per side when unpaired).
-struct Draft {
-    d: BehaviourDrift,
-    informative: usize,
+pub(crate) struct Draft {
+    pub(crate) d: BehaviourDrift,
+    pub(crate) informative: usize,
 }
 
 /// Compares one run's per-item scores with its baseline runs'.
@@ -330,7 +361,7 @@ struct Draft {
 /// bootstrap interval resamples items. With fewer than [`MIN_PAIRS`] matched items (a changed
 /// dataset), the run's scores are compared with the baseline's per-item means by a Mann–Whitney U
 /// test instead. Whether the run drifted is decided by [`decide`], across the run's scores.
-fn compare(
+pub(crate) fn compare(
     score: &str,
     run_id: &str,
     current: &ItemScores,
@@ -498,9 +529,139 @@ fn compare(
             previous_run: previous.map(|(r, _)| r.to_string()),
             regressions,
             fixed,
+            segments: Vec::new(),
         },
         informative,
     })
+}
+
+/// Each item's value of each segment key, by item id: from the item metadata of the dataset
+/// versions the results were scored on. Numbers and booleans become their text; other values
+/// leave the item out of that key's segments.
+pub(crate) type ItemSegments = HashMap<String, BTreeMap<String, String>>;
+
+pub(crate) async fn item_segments(
+    rs: &dyn RecordStore,
+    results: &[EvalResult],
+    keys: &[String],
+) -> Result<ItemSegments> {
+    let mut out = ItemSegments::new();
+    if keys.is_empty() {
+        return Ok(out);
+    }
+    let versions: std::collections::BTreeSet<(&str, u32)> = results
+        .iter()
+        .map(|r| (r.dataset.as_str(), r.dataset_version))
+        .collect();
+    for (name, version) in versions {
+        let Ok(v) = evals::dataset_version(rs, name, Some(version)).await else {
+            continue;
+        };
+        for item in evals::dataset_items(rs, &v).await? {
+            let values: BTreeMap<String, String> = keys
+                .iter()
+                .filter_map(|k| {
+                    let text = match item.metadata.get(k)? {
+                        Value::String(s) => s.clone(),
+                        x @ (Value::Number(_) | Value::Bool(_)) => x.to_string(),
+                        _ => return None,
+                    };
+                    Some((k.clone(), text))
+                })
+                .collect();
+            if !values.is_empty() {
+                out.insert(item.id, values);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// One score's drafts within each segment with at least [`MIN_SEGMENT`] matched items: (key,
+/// value, draft). Only paired comparisons count; a segment is never compared unpaired.
+#[allow(clippy::too_many_arguments)] // the arguments of `compare`, and the segments
+pub(crate) fn segment_drafts(
+    score: &str,
+    run_id: &str,
+    current: &ItemScores,
+    base: &[(&str, &ItemScores)],
+    cfg: &DriftConfig,
+    meta: &ScoreMeta,
+    segments: &ItemSegments,
+    keys: &[String],
+) -> Vec<(String, String, Draft)> {
+    let mut out = Vec::new();
+    for key in keys {
+        let values: std::collections::BTreeSet<&String> = current
+            .keys()
+            .filter_map(|id| segments.get(id)?.get(key))
+            .collect();
+        for value in values {
+            let keep = |id: &String| segments.get(id).and_then(|m| m.get(key)) == Some(value);
+            let cur: ItemScores = current
+                .iter()
+                .filter(|(id, _)| keep(id))
+                .map(|(id, v)| (id.clone(), v.clone()))
+                .collect();
+            let filtered: Vec<ItemScores> = base
+                .iter()
+                .map(|(_, m)| {
+                    m.iter()
+                        .filter(|(id, _)| keep(id))
+                        .map(|(id, v)| (id.clone(), v.clone()))
+                        .collect()
+                })
+                .collect();
+            let b: Vec<(&str, &ItemScores)> = base
+                .iter()
+                .zip(&filtered)
+                .map(|((r, _), m)| (*r, m))
+                .collect();
+            if let Some(d) = compare(score, run_id, &cur, &b, cfg, meta) {
+                if d.d.paired && d.d.n_current >= MIN_SEGMENT {
+                    out.push((key.clone(), value.clone(), d));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Corrects segment drafts across every segment and score of a run (Benjamini–Hochberg) and
+/// decides each like a score: worse, at least its minimum effect, `p < alpha` and the adjusted p
+/// below `q`.
+fn decide_segments(drafts: Vec<(String, String, Draft)>, cfg: &DriftConfig) -> Vec<SegmentDrift> {
+    let p: Vec<f64> = drafts
+        .iter()
+        .map(|(_, _, d)| d.d.test.as_ref().map_or(f64::NAN, |t| t.p))
+        .collect();
+    let adjusted = stats::adjust_bh(&p);
+    drafts
+        .into_iter()
+        .zip(adjusted)
+        .map(|((key, value, Draft { d, .. }), adj)| {
+            let adj = adj.is_finite().then_some(adj);
+            let min = d.min_effect.unwrap_or(cfg.min_effect);
+            let drifted = d.worse
+                && d.delta.abs() >= min
+                && d.test.as_ref().is_some_and(|t| t.p < cfg.alpha)
+                && adj.is_some_and(|a| a < cfg.q);
+            SegmentDrift {
+                key,
+                value,
+                score: d.score,
+                n: d.n_current,
+                current_mean: d.current_mean,
+                baseline_mean: d.baseline_mean,
+                delta: d.delta,
+                test: d.test,
+                p_adjusted: adj,
+                effect_size: d.effect_size,
+                worse: d.worse,
+                drifted,
+            }
+        })
+        .collect()
 }
 
 /// Corrects the p-values of one run's scores for each other and decides each verdict.
@@ -589,8 +750,15 @@ pub async fn behaviour_suite(
     let ids: Vec<&str> = finished.iter().map(|r| r.run_id.as_str()).collect();
     let mut all = evals::results_of_runs(rs, &ids).await?;
     let mut scores: HashMap<&str, HashMap<&str, ItemScores>> = HashMap::new();
+    let mut segments: HashMap<&str, ItemSegments> = HashMap::new();
     for r in &finished {
         let res = all.remove(&r.run_id).unwrap_or_default();
+        if !suite.segment_by.is_empty() {
+            segments.insert(
+                r.run_id.as_str(),
+                item_segments(rs, &res, &suite.segment_by).await?,
+            );
+        }
         let by_score = suite
             .scores
             .iter()
@@ -603,6 +771,7 @@ pub async fn behaviour_suite(
     let mut out = Vec::new();
     for r in &finished {
         let mut drafts = Vec::new();
+        let mut seg_drafts = Vec::new();
         for score in &suite.scores {
             let excluded = drifted.entry(score.as_str()).or_default();
             let base: Vec<(&str, &ItemScores)> =
@@ -616,8 +785,33 @@ pub async fn behaviour_suite(
             let current = &scores[r.run_id.as_str()][score.as_str()];
             let meta = suite.score_meta.get(score).unwrap_or(&none);
             drafts.extend(compare(score, &r.run_id, current, &base, &cfg, meta));
+            if let Some(seg) = segments.get(r.run_id.as_str()) {
+                seg_drafts.extend(segment_drafts(
+                    score,
+                    &r.run_id,
+                    current,
+                    &base,
+                    &cfg,
+                    meta,
+                    seg,
+                    &suite.segment_by,
+                ));
+            }
         }
-        let verdicts = decide(drafts, &cfg);
+        let mut verdicts = decide(drafts, &cfg);
+        for sd in decide_segments(seg_drafts, &cfg) {
+            if let Some(d) = verdicts.iter_mut().find(|d| d.score == sd.score) {
+                if sd.drifted && !d.drifted {
+                    d.drifted = true;
+                    d.insufficient = false;
+                    d.note = Some(format!(
+                        "drifted in segment {}={} ({} items)",
+                        sd.key, sd.value, sd.n
+                    ));
+                }
+                d.segments.push(sd);
+            }
+        }
         for d in verdicts.iter().filter(|d| d.drifted) {
             drifted
                 .entry(suite_score(suite, &d.score))
@@ -1096,6 +1290,7 @@ mod tests {
             runs,
             scores: vec!["exact_match".into()],
             score_meta: BTreeMap::new(),
+            segment_by: vec![],
         };
         let b = Baseline::default();
         let d = behaviour_drift(&rs, &suite, "r7", "exact_match", &b, DriftConfig::default())
@@ -1167,6 +1362,7 @@ mod tests {
             runs,
             scores: vec!["exact_match".into()],
             score_meta: BTreeMap::new(),
+            segment_by: vec![],
         };
         let d = behaviour_drift(
             &rs,
@@ -1283,6 +1479,7 @@ mod tests {
                 previous_run: None,
                 regressions: vec![],
                 fixed: vec![],
+                segments: vec![],
             },
             informative: 200,
         }
@@ -1411,6 +1608,7 @@ mod tests {
             runs,
             scores: vec!["uptime".into()],
             score_meta: BTreeMap::new(),
+            segment_by: vec![],
         };
         let b = Baseline::default();
         let cfg = DriftConfig::default();
@@ -1478,6 +1676,7 @@ mod tests {
             runs,
             scores: vec!["exact_match".into()],
             score_meta: BTreeMap::new(),
+            segment_by: vec![],
         };
         let h = behaviour_suite(&rs, &suite, &Baseline::default(), DriftConfig::default())
             .await

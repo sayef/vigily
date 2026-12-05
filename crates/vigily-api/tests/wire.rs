@@ -177,6 +177,7 @@ fn prompts_keep_their_wire_shape() {
 fn prompt_drift_keeps_its_wire_shape() {
     use vigily_api::prompt_drift::{Calibration, PromptDrift, PromptDrifts, PromptSettings};
     same::<PromptDrift>("prompt_drift");
+    same::<PromptDrift>("prompt_drift_behaviour");
     same::<PromptDrifts>("prompt_drifts");
     same::<PromptSettings>("prompt_settings");
     same::<Calibration>("prompt_calibration");

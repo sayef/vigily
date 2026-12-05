@@ -34,6 +34,7 @@ fn schedule(dir: &Path, name: &str, cmd: &[&str], retries: u32) -> ScheduleConfi
         keep_runs: 200,
         keep_days: 90,
         keep_output: 50,
+        prompt: None,
     }
 }
 

@@ -14,6 +14,8 @@
 //! missed = "skip"                     # or "run_once": after downtime, run the latest missed fire
 //! keep_runs = 200                     # runs kept, none older than keep_days (90), output for the
 //! keep_output = 50                    # newest keep_output
+//! prompt = "support/answer"           # optional: also started once for each new version of
+//!                                     # this prompt, with VIGILY_PROMPT=support/answer@N
 //!
 //! [alerts]
 //! webhook = "https://hooks.example.com/vigily"  # deprecated: add a webhook channel instead
@@ -25,6 +27,7 @@
 //! alpha = 0.01                        # each score's own p-value must be below this
 //! min_effect = 0.02                   # unless an evaluator declares its own
 //! q = 0.10                            # false discovery rate across a run's scores and features
+//! segment_by = ["language"]           # item metadata keys every score is also compared by
 //!
 //! [tracing]
 //! payloads = "truncated"              # "full", "truncated" (default) or "metadata"
@@ -101,6 +104,11 @@ pub struct ScheduleConfig {
     /// Captured output is kept for this many of the newest runs.
     #[serde(default = "keep_output")]
     pub keep_output: usize,
+    /// A prompt this schedule evaluates: it is also started once, with
+    /// `VIGILY_PROMPT=<name>@<version>`, when a version of the prompt is created or a watched
+    /// label moves to one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
 }
 
 fn keep_runs() -> usize {
@@ -146,7 +154,7 @@ pub struct NotificationsConfig {
     pub allow_private_networks: bool,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DriftSettings {
     #[serde(default = "alpha")]
@@ -157,6 +165,10 @@ pub struct DriftSettings {
     /// features.
     #[serde(default = "q")]
     pub q: f64,
+    /// Item metadata keys every suite's scores are also compared by, per segment (besides the
+    /// keys an eval run names in `segment_by`).
+    #[serde(default)]
+    pub segment_by: Vec<String>,
 }
 
 fn alpha() -> f64 {
@@ -175,6 +187,7 @@ impl Default for DriftSettings {
             alpha: alpha(),
             min_effect: min_effect(),
             q: q(),
+            segment_by: Vec::new(),
         }
     }
 }
@@ -286,6 +299,10 @@ impl Config {
             }
             if s.retries > 10 {
                 return Err(format!("schedule {:?}: at most 10 retries", s.name));
+            }
+            if let Some(p) = &s.prompt {
+                vigily_api::prompts::check_name(p)
+                    .map_err(|e| format!("schedule {:?}: prompt: {e}", s.name))?;
             }
         }
         if let Some(w) = &self.alerts.webhook {

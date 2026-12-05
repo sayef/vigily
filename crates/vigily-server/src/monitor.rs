@@ -7,6 +7,9 @@
 //! feature, so routing rules can wait for a drift to persist. Failed schedules raise alerts too
 //! (see [`crate::scheduler`]).
 //!
+//! The same tick checks prompts ([`crate::prompt_watch::tick`]): the behaviour of prompt versions
+//! evaluated in a prompt suite, and static prompt alerts held while linked schedules run.
+//!
 //! Each new alert is routed to notification channels by the routing rules ([`crate::rules`]) and
 //! delivered by [`crate::delivery`]. A configured `alerts.webhook` is one of those channels.
 
@@ -42,7 +45,11 @@ pub async fn notify(state: &AppState, alert: Alert) -> bool {
 /// The result count each suite's newest run had when it was last checked. A run is checked again
 /// when its count changes (its results were still being written) and after a failed check.
 #[derive(Default)]
-pub struct Checked(Mutex<std::collections::HashMap<String, usize>>);
+pub struct Checked(
+    Mutex<std::collections::HashMap<String, usize>>,
+    /// Each prompt's finished eval runs when its behaviour was last checked.
+    pub(crate) Mutex<std::collections::HashMap<String, String>>,
+);
 
 /// Starts the periodic drift check.
 pub fn start(state: Arc<AppState>) {
@@ -66,13 +73,9 @@ fn fmt(v: f64) -> String {
 pub async fn check(state: &AppState, checked: &Checked) -> vigily_core::Result<usize> {
     state.records.refresh().await?;
     let snap = state.catalog.snapshot();
-    let cfg = DriftConfig {
-        alpha: state.config.drift.alpha,
-        min_effect: state.config.drift.min_effect,
-        q: state.config.drift.q,
-    };
+    let cfg = drift_config(state);
     let mut raised = 0;
-    for suite in drift::suites(&snap) {
+    for suite in suites_of(state, &snap) {
         match check_suite(state, &suite, checked, cfg).await {
             Ok(n) => raised += n,
             Err(e) => {
@@ -80,6 +83,7 @@ pub async fn check(state: &AppState, checked: &Checked) -> vigily_core::Result<u
             }
         }
     }
+    raised += crate::prompt_watch::tick(state, &checked.1).await;
     Ok(raised)
 }
 
@@ -144,6 +148,21 @@ async fn check_suite(
         } else {
             String::new()
         };
+        let segments: String = d
+            .segments
+            .iter()
+            .filter(|x| x.drifted)
+            .map(|x| {
+                format!(
+                    " For {}={}, {score} is {} against {} on {} items.",
+                    x.key,
+                    x.value,
+                    fmt(x.current_mean),
+                    fmt(x.baseline_mean),
+                    x.n
+                )
+            })
+            .collect();
         raised += notify(
             state,
             Alert {
@@ -152,7 +171,7 @@ async fn check_suite(
                 severity: if d.delta.abs() >= 2.0 * min { Severity::Critical } else { Severity::Warning },
                 title: format!("{score} dropped on {label}"),
                 detail: format!(
-                    "{score} is {} against {} on the same {} items over {} baseline runs (difference {}{test}{effect}). {} items that passed in the last baseline run fail now.{in_a_row}",
+                    "{score} is {} against {} on the same {} items over {} baseline runs (difference {}{test}{effect}). {} items that passed in the last baseline run fail now.{segments}{in_a_row}",
                     fmt(d.current_mean),
                     fmt(d.baseline_mean),
                     d.n_current,
@@ -241,6 +260,26 @@ async fn check_suite(
     }
     checked.0.lock().insert(key, count);
     Ok(raised)
+}
+
+/// The drift thresholds of the configuration.
+pub fn drift_config(state: &AppState) -> DriftConfig {
+    DriftConfig {
+        alpha: state.config.drift.alpha,
+        min_effect: state.config.drift.min_effect,
+        q: state.config.drift.q,
+    }
+}
+
+/// The suites of the catalog, with the engine's `[drift] segment_by`.
+pub fn suites(state: &AppState) -> Vec<drift::Suite> {
+    suites_of(state, &state.catalog.snapshot())
+}
+
+fn suites_of(state: &AppState, snap: &vigily_core::Snapshot) -> Vec<drift::Suite> {
+    let mut s = drift::suites(snap);
+    drift::add_segments(&mut s, &state.config.drift.segment_by);
+    s
 }
 
 /// A suite's name for people: the target's model, name or reference, else all its values, else

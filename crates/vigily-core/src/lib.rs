@@ -10,6 +10,8 @@
 //! - [`chart`]: x axes, min/max-envelope downsampling onto a shared x array, group aggregation.
 //! - [`records`]: per-item records ([`records::RecordStore`]); [`evals`]: datasets, results, labels,
 //!   feature samples, schedule runs, alerts and baselines on top of it.
+//! - [`prompt_drift`] and [`prompt_behaviour`]: how much a prompt version changed, and whether
+//!   its evaluations got worse.
 //! - [`prompts`]: the prompt registry (heads, immutable versions, label events) on the record
 //!   store.
 //! - [`stats`] and [`drift`]: the tests and the behaviour- and data-drift verdicts.
@@ -24,6 +26,7 @@ pub mod evals;
 mod kv0_store;
 pub mod memory;
 pub mod model;
+pub mod prompt_behaviour;
 pub mod prompt_drift;
 pub mod prompts;
 pub mod query;

@@ -74,6 +74,10 @@ impl BehaviourVerdict {
     }
 }
 
+/// The environment variable that names the prompt version a linked schedule was started for:
+/// `support/answer@8`.
+pub const PROMPT_ENV: &str = "VIGILY_PROMPT";
+
 /// The pair of a new version and the one before it.
 pub const PAIR_PREVIOUS: &str = "previous";
 /// The pair of a new version and the last evaluated version (or what `production` pointed at
@@ -155,6 +159,87 @@ pub struct ParametersCheck {
     pub findings: Vec<Finding>,
 }
 
+/// One score of a behavioural comparison: version `to`'s newest run against version `from`'s runs
+/// on the same items.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ScoreChange {
+    pub score: String,
+    pub verdict: BehaviourVerdict,
+    /// The mean over the matched items in `from`'s runs (each item's mean over them).
+    pub from: f64,
+    /// The mean over the matched items in `to`'s run.
+    pub to: f64,
+    /// `to` − `from`.
+    pub delta: f64,
+    /// Matched items.
+    pub n: usize,
+    pub higher_is_better: bool,
+    /// `wilcoxon signed-rank`, `mcnemar mid-p`, `mcnemar z` or `mann-whitney u`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test: Option<String>,
+    /// One-sided, in the direction of the change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p: Option<f64>,
+    /// Benjamini–Hochberg across the comparison's scores.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p_adjusted: Option<f64>,
+    /// Matched-pairs rank-biserial correlation (the signed share of change for pass/fail scores).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rank_biserial: Option<f64>,
+    /// The smallest change the comparison would find with 80 % power at α = 0.05.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mde: Option<f64>,
+    /// The smallest change that counts for this score.
+    pub min_effect: f64,
+    /// Items that passed in `from`'s newest run and fail now.
+    pub regressions: u32,
+    /// Items that failed in `from`'s newest run and pass now.
+    pub fixed: u32,
+    /// Why the verdict is `insufficient`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// One score within one segment of the items (item metadata `key` = `value`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SegmentChange {
+    pub key: String,
+    pub value: String,
+    pub score: String,
+    pub verdict: BehaviourVerdict,
+    pub n: usize,
+    pub from: f64,
+    pub to: f64,
+    pub delta: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p: Option<f64>,
+    /// Benjamini–Hochberg across every segment and score of the comparison.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p_adjusted: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rank_biserial: Option<f64>,
+}
+
+/// Behaviour: the evaluations of both versions in one prompt suite.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BehaviourCheck {
+    pub verdict: BehaviourVerdict,
+    /// The prompt suite's key.
+    pub suite: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experiment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dataset: Option<String>,
+    /// The runs of `from` compared with, newest last.
+    pub from_runs: Vec<String>,
+    /// The newest finished run of `to`.
+    pub to_run: String,
+    pub scores: Vec<ScoreChange>,
+    /// Segments that changed significantly (`regressed` or `improved`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub segments: Vec<SegmentChange>,
+}
+
 /// One check of a verdict, by `check`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "check", rename_all = "lowercase")]
@@ -162,6 +247,8 @@ pub enum DriftCheck {
     Structural(StructuralCheck),
     Text(TextCheck),
     Parameters(ParametersCheck),
+    /// One per prompt suite that evaluated both versions.
+    Behaviour(BehaviourCheck),
     /// A check this client does not know (an engine newer than the client).
     #[serde(other)]
     Other,
@@ -174,7 +261,7 @@ impl DriftCheck {
             DriftCheck::Structural(c) => Some(c.level),
             DriftCheck::Text(c) => Some(c.level),
             DriftCheck::Parameters(c) => Some(c.level),
-            DriftCheck::Other => None,
+            DriftCheck::Behaviour(_) | DriftCheck::Other => None,
         }
     }
 }
@@ -369,6 +456,10 @@ pub struct PromptOverrides {
     pub alert_level: Option<DriftLevel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify_on: Option<Vec<BehaviourVerdict>>,
+    /// Schedules to start once with `VIGILY_PROMPT=name@N` when version N is created or a watched
+    /// label moves to it (besides schedules whose configuration names the prompt).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedules: Option<Vec<String>>,
 }
 
 /// `GET/PUT prompts/settings`: how prompt drift is judged and when it sends an alert. `PUT` sends
@@ -394,6 +485,9 @@ pub struct PromptSettings {
     /// pointed at this many days ago.
     #[serde(default = "cumulative_days")]
     pub cumulative_days: u32,
+    /// Behaviour: how many of the older version's newest runs form the baseline.
+    #[serde(default = "window")]
+    pub window: usize,
     /// Overrides per prompt name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub prompts: BTreeMap<String, PromptOverrides>,
@@ -413,6 +507,9 @@ fn alert_level() -> DriftLevel {
 fn cumulative_days() -> u32 {
     30
 }
+fn window() -> usize {
+    7
+}
 
 impl Default for PromptSettings {
     fn default() -> Self {
@@ -423,6 +520,7 @@ impl Default for PromptSettings {
             alert_level: alert_level(),
             notify_on: Vec::new(),
             cumulative_days: cumulative_days(),
+            window: window(),
             prompts: BTreeMap::new(),
             updated_at: None,
             changed_by: None,
@@ -438,6 +536,9 @@ pub struct EffectiveSettings {
     pub alert_level: DriftLevel,
     pub notify_on: Vec<BehaviourVerdict>,
     pub cumulative_days: u32,
+    pub window: usize,
+    /// Linked schedules from the settings (the engine adds those its configuration links).
+    pub schedules: Vec<String>,
 }
 
 impl PromptSettings {
@@ -452,6 +553,8 @@ impl PromptSettings {
             alert_level: o.alert_level.unwrap_or(self.alert_level),
             notify_on: o.notify_on.unwrap_or_else(|| self.notify_on.clone()),
             cumulative_days: self.cumulative_days,
+            window: self.window,
+            schedules: o.schedules.unwrap_or_default(),
         }
     }
 }

@@ -52,7 +52,17 @@ from typing import Any
 
 from vigily import _jsonable, _quote, _sender
 
-__all__ = ["PromptVersion", "diff", "get", "label", "push", "resolve", "span_link", "variables"]
+__all__ = [
+    "PromptVersion",
+    "diff",
+    "from_env",
+    "get",
+    "label",
+    "push",
+    "resolve",
+    "span_link",
+    "variables",
+]
 
 #: A variable reference: ``{{name}}`` with optional spaces or tabs inside the braces.
 VARIABLE = re.compile(r"\{\{[ \t]*([A-Za-z_][A-Za-z0-9_.\-]*)[ \t]*\}\}")
@@ -303,6 +313,18 @@ def diff(
             query={k: int(v) for k, v in query.items() if v is not None},
         )
     )
+
+
+def from_env(default: Any = None, *, repo: str | os.PathLike[str] | None = None) -> PromptVersion | None:
+    """The prompt version a linked schedule was started for: ``VIGILY_PROMPT`` (``"name@8"``),
+    which the engine sets when a version is created or a watched label moves to it. Without it,
+    ``default`` resolved like :func:`resolve` (``None`` stays ``None``)::
+
+        p = vigily.prompts.from_env("support/answer")  # the new version, else production
+        vigily.evaluate(ds, target(p), evaluators, prompt=p)
+    """
+    named = os.environ.get("VIGILY_PROMPT") or default
+    return None if named is None else resolve(named, repo=repo)
 
 
 def resolve(prompt: Any, *, repo: Any = None, conn: Any = None) -> PromptVersion:

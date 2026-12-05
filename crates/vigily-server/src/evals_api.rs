@@ -750,6 +750,7 @@ async fn schedules(State(s): State<Arc<AppState>>) -> ApiResult<SchedulesRespons
             last_run: runs.first().map(|r| summary(r, &out)),
             recent,
             runs: runs.len(),
+            prompt: c.prompt.clone(),
         });
     }
     Ok(Json(SchedulesResponse {
@@ -852,7 +853,7 @@ async fn run_schedule(
 // Suites and drift
 
 fn find_suite(s: &AppState, key: &str) -> Result<Suite, ApiError> {
-    drift::suites(&s.catalog.snapshot())
+    crate::monitor::suites(s)
         .into_iter()
         .find(|x| x.key == key)
         .ok_or_else(|| not_found(format!("no evaluation suite {key}")))
@@ -862,7 +863,7 @@ async fn suites(State(s): State<Arc<AppState>>) -> ApiResult<Vec<SuiteSummary>> 
     s.records.refresh().await?;
     let cfg = drift_cfg(&s);
     let mut out = Vec::new();
-    for suite in drift::suites(&s.catalog.snapshot()) {
+    for suite in crate::monitor::suites(&s) {
         let baseline = evals::baseline(&*s.records, &suite.key).await?;
         let latest = suite
             .runs

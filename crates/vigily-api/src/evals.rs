@@ -500,6 +500,9 @@ pub struct Schedule {
     pub recent: Vec<ScheduleRunSummary>,
     /// Runs kept.
     pub runs: usize,
+    /// The prompt the schedule evaluates: it also starts for each new version of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
 }
 
 /// `GET schedules`.

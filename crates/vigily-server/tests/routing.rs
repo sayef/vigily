@@ -495,6 +495,7 @@ async fn a_failed_schedule_run_is_routed_to_its_channels() {
         keep_runs: 200,
         keep_days: 90,
         keep_output: 50,
+        prompt: None,
     };
     vigily_server::scheduler::start_now(a.state.clone(), cfg).await;
     let deadline = Instant::now() + Duration::from_secs(30);
