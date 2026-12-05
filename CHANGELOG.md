@@ -6,6 +6,53 @@ All notable changes to vigily are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Fewer, better-founded drift alerts. A run's scores are now judged together: each score still needs
+  `p < alpha` (0.01), and its p-value corrected for the run's other scores by Benjamini–Hochberg must
+  also be below `[drift] q` (0.10, new). A run with one score is judged as before; with many scores,
+  a chance result on one of them no longer raises an alert. Scores an evaluator marks as gates are
+  corrected among themselves by Holm's method and must stay below `alpha`.
+- Pass/fail scores are tested by McNemar's test (the exact mid-p when the baseline runs agree on
+  every item, else McNemar's z against each item's baseline pass rate) instead of the signed-rank
+  test, whose ranks counted the many small differences of flaky items rather than the drop. Other
+  scores keep the Wilcoxon signed-rank test, now with unchanged items kept by Pratt's method.
+- Data drift needs at least 100 values on each side, bins PSI by sample size (at most 10 bins, about
+  20 values each), groups categories under 1 % on both sides as `(other)`, requires the
+  Kolmogorov–Smirnov or chi-squared test to stay significant after Benjamini–Hochberg across the
+  run's features, and above 1 000 values a side requires a numeric shift of at least 0.1 baseline
+  standard deviations (normed Wasserstein distance). A data-drift alert is critical when at least
+  30 % of the features compared drift, and at least two.
+- The drift module's documentation describes the current methods.
+
+### Added
+
+- `insufficient`: a run that did not drift is no longer always "stable". When its minimum detectable
+  effect (the smallest change the comparison would find with 80 % power) exceeds the score's minimum
+  effect, when fewer than 6 items were compared, or when a large enough change rests on fewer than 6
+  changed items, the verdict is `insufficient` and says why ("could not detect a change smaller than
+  0.034 with 243 items"). It raises no alert; more items or a larger minimum effect turn it into a
+  real answer. A feature with fewer than 100 values on a side is `insufficient` too.
+- Each behaviour verdict reports `p_adjusted`, `adjustment`, `effect_size` (rank-biserial r, or the
+  signed share of change for pass/fail scores), `mde`, `min_effect`, `insufficient`, `note`,
+  `direction_from` and `gate`; suite summaries and history points add `p_adjusted`, `effect_size`,
+  `mde` and `insufficient`; features add `p_adjusted`, `wasserstein` and `insufficient`; suites add
+  `score_meta`. Every new field is optional, so earlier clients keep reading the answers.
+- Evaluators declare how drift reads their score: `higher_is_better`, `pass_threshold`, `min_effect`,
+  `min_effect_rel` (a share of the baseline mean, for latency or cost) and `gate`, through
+  `evaluators.custom(...)` or `Evaluator.configure(...)`. Built-in evaluators declare
+  `higher_is_better=True`. Without a declaration the direction is still guessed from the name.
+- Routing rules take `consecutive`: a drift alert goes to the rule's channels only once that many
+  runs in a row drifted on the same score or feature. Drift alerts carry the count.
+- The Drift page shows a table of every score of the selected run (Δ, minimum effect, p, corrected
+  p, r, MDE and the verdict), the insufficient verdict, the corrected p and the normed Wasserstein
+  distance of features, and where each score's direction came from.
+- Statistics in `stats.rs`, each checked against SciPy, statsmodels, pingouin or RapidFuzz:
+  Benjamini–Hochberg, Benjamini–Yekutieli and Holm adjustments, McNemar's exact, mid-p and z tests,
+  Pratt's zero handling for the signed-rank test, rank-biserial correlations, the normal quantile
+  and minimum detectable effects, token Levenshtein distance, the Wasserstein distance and a
+  tabular CUSUM.
+
 ## [0.1.0-beta.2](https://github.com/sayef/vigily/releases/tag/v0.1.0-beta.2) - 2026-11-20
 
 ### Added
