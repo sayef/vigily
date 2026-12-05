@@ -85,6 +85,12 @@ All notable changes to vigily are documented here. The format follows
   /api/v1/prompts/{name}/links?version=` answers the linked runs, the prompt suites and the
   number of eval runs, other runs and traces per version.
 
+### Deprecated
+
+- `[notifications] allow_private_networks` is now `[network] allow_private_networks`, since it
+  also covers connector hosts. The old name still works; the engine logs a warning when it reads
+  it.
+
 ## [0.1.0-beta.2](https://github.com/sayef/vigily/releases/tag/v0.1.0-beta.2) - 2026-11-20
 
 ### Added

@@ -320,12 +320,15 @@ An engine in server mode resolves each Slack, Teams, Discord and webhook target 
 refuses loopback, private (10/8, 172.16/12, 192.168/16), shared (100.64/10), link-local
 (169.254/16, fe80::/10) and unique-local (fc00::/7) addresses, so a channel added through the API
 cannot reach services on the engine's own network. It connects only to the addresses it checked
-and follows no redirects. To send to internal services, set:
+and follows no redirects. The same check applies to connector hosts. To send to internal services,
+set:
 
 ```toml
-[notifications]
+[network]
 allow_private_networks = true
 ```
+
+`[notifications] allow_private_networks`, the name in earlier releases, still works.
 
 A local engine allows any address, so a receiver on `localhost` works for testing.
 
