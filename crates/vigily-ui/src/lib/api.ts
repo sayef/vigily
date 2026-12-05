@@ -437,7 +437,18 @@ export interface SuiteSummary {
   scores: string[];
   latest: SuiteRun | null;
   baseline: Baseline;
-  behaviour: { score: string; drifted: boolean; delta: number; p: number | null; regressions: number }[];
+  behaviour: {
+    score: string;
+    drifted: boolean;
+    delta: number;
+    p: number | null;
+    regressions: number;
+    /** Absent from engines before 0.1.0-beta.3, like the fields below. */
+    p_adjusted?: number;
+    effect_size?: number;
+    mde?: number;
+    insufficient?: boolean;
+  }[];
   data: Level | null;
 }
 
@@ -451,6 +462,17 @@ export interface HistoryPoint {
   drifted: boolean;
   p: number | null;
   regressions: number;
+  p_adjusted?: number;
+  insufficient?: boolean;
+}
+
+/** What an evaluator declares about its score; every field optional. */
+export interface ScoreMeta {
+  higher_is_better?: boolean;
+  pass_threshold?: number;
+  min_effect?: number;
+  min_effect_rel?: number;
+  gate?: boolean;
 }
 
 export interface BehaviourDrift {
@@ -467,7 +489,21 @@ export interface BehaviourDrift {
   baseline_std: number;
   delta: number;
   ci: [number, number] | null;
-  test: { name: "wilcoxon signed-rank" | "mann-whitney u"; statistic: number; z: number; p: number } | null;
+  test: { name: "wilcoxon signed-rank" | "mcnemar mid-p" | "mann-whitney u"; statistic: number; z: number; p: number; n?: number } | null;
+  /** p after correcting for the run's other scores. */
+  p_adjusted?: number;
+  adjustment?: "benjamini-hochberg" | "holm";
+  /** Rank-biserial correlation, −1 to 1. */
+  effect_size?: number;
+  /** Minimum detectable effect at 80 % power. */
+  mde?: number;
+  /** The smallest change that counts for this score. */
+  min_effect?: number;
+  /** Too little evidence to call the run unchanged; never set when it drifted. */
+  insufficient?: boolean;
+  note?: string;
+  direction_from?: "evaluator" | "name";
+  gate?: boolean;
   worse: boolean;
   drifted: boolean;
   previous_run: string | null;
@@ -486,7 +522,8 @@ export interface SuiteDetail {
   scores: string[];
   runs: SuiteRun[];
   baseline: Baseline;
-  config: { alpha: number; min_effect: number };
+  config: { alpha: number; min_effect: number; q?: number };
+  score_meta?: Record<string, ScoreMeta>;
   history: Record<string, HistoryPoint[]>;
   selected: string | null;
   drift: BehaviourDrift[];
@@ -501,7 +538,12 @@ export interface FeatureDrift {
   ks: { d: number; p: number } | null;
   js: number | null;
   chi_squared: { statistic: number; df: number; p: number } | null;
+  /** Normed Wasserstein distance, above 1 000 values per side. */
+  wasserstein?: number;
+  p_adjusted?: number;
   level: Level;
+  /** Fewer than 100 values on one side. */
+  insufficient?: boolean;
   note: string | null;
   bins: { label: string; baseline: number; current: number }[];
 }
@@ -510,7 +552,17 @@ export interface DataDriftResponse {
   run_id: string;
   baseline_runs: string[];
   features: FeatureDrift[];
-  thresholds: { psi_moderate: number; psi_drift: number; js_moderate: number; js_drift: number };
+  thresholds: {
+    psi_moderate: number;
+    psi_drift: number;
+    js_moderate: number;
+    js_drift: number;
+    q?: number;
+    min_values?: number;
+    wasserstein?: number;
+    rare_share?: number;
+    critical_share?: number;
+  };
 }
 
 export interface Alert {
