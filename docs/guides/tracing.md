@@ -50,6 +50,9 @@ def answer(question: str, run: vigily.Run) -> str:
 - **Attributes.** `span.set_attribute("top_k", 4)` or `attributes={...}`: small values that help
   you filter and read a trace (prompt version, index name, temperature). At most 128 per span, with
   keys of at most 128 bytes; the rest are counted and left out.
+- **Prompts.** `prompt=` (a `vigily.prompts.PromptVersion` or `"support/answer@8"`) or
+  `span.set_prompt(...)` links the span to the prompt version it used; the trace then lists the
+  version, and the prompt's links count it ([Python SDK](python-sdk.md#prompts)).
 - **Generators.** On a generator or async generator, `@vigily.trace` records the whole iteration,
   from the first item until the generator is exhausted or closed, with the number of items as the
   attribute `items` and the return value as the output. The span is current only while the
@@ -110,6 +113,15 @@ semantic-convention attributes become the span's model (`gen_ai.request.model`,
 arrive before their root; until a batch names the run, the trace has none, and its project (hence
 its payload policy) is not known, so the strictest configured policy applies to those spans. Other
 attributes are kept as they are.
+
+A span names the prompt version it used with `vigily.prompt.name` and `vigily.prompt.version`, or
+with the attributes Langfuse's instrumentation sets (`langfuse.observation.prompt.name` and
+`langfuse.observation.prompt.version`, or the older `langfuse.prompt.name` and
+`langfuse.prompt.version`), so spans exported with Langfuse instrumentation link without code
+changes. The version may be a number or a string of digits. The engine takes the pair out of the
+attributes and keeps it as the span's `prompt`, in every payload mode (a prompt name is an
+identifier, not free text); the trace summary lists up to 8 distinct versions as `prompts`, and the
+prompt's links count the trace ([Prompts](http-api.md#prompts)).
 
 ## Cost
 
