@@ -84,6 +84,36 @@ All notable changes to vigily are documented here. The format follows
   target reference, so successive prompt versions stay comparable. `GET
   /api/v1/prompts/{name}/links?version=` answers the linked runs, the prompt suites and the
   number of eval runs, other runs and traces per version.
+- Static prompt drift. When a prompt version is created, or a watched label (`production` by
+  default) moves to it, the engine compares it with the version before it, with the version each
+  watched label points at (or, for a move, the one it left) and with the last evaluated version
+  (else the version `production` pointed at 30 days ago). Three checks each give a level from
+  `unchanged` through `cosmetic`, `minor` and `moderate` to `major`: structure (kind, message
+  sequence, system message, variables, placeholders, few-shot examples, `response_format` and
+  tools, output-format phrases), text (the token Levenshtein distance of each message against its
+  counterpart after normalisation: minor below 0.05, moderate below 0.25, major from 0.25) and
+  parameters (a changed model is major; temperature moved by 0.3 or across 0, or `max_tokens`
+  lowered, is moderate). The levels describe how much changed, not whether it got worse. Each
+  verdict carries its evidence, a one-line summary and up to six explanation lines, and is cached
+  until the thresholds change.
+- `GET /api/v1/prompts/{name}/diff?from=&to=` (the verdict with a side-by-side diff, words that
+  changed marked), `GET /api/v1/prompts/{name}/drift` (every verdict of a prompt) and
+  `GET /api/v1/prompts/{name}/calibration`. Prompts and versions report their last `drift`.
+  `GET/PUT /api/v1/prompts/settings` holds the thresholds, the watched labels, the alert level and
+  per-prompt overrides, with a version that refuses stale writes (409); saving it is audited as
+  `prompts.settings`. The name `settings` is reserved.
+- `vigily prompts diff NAME [FROM] [TO]`: a unified diff and the verdict, exiting 0 for no change or
+  a minor one, 3 for moderate and 4 for major, so CI can gate on it. `vigily prompts calibrate NAME`
+  lists the text distance of every step of the history, to set the thresholds from.
+  `vigily.prompts.diff(...)` in the Python SDK.
+- The `prompt_drift` alert kind. A change whose highest level reaches `moderate` sends one alert, a
+  warning for moderate and critical for major, deduplicated per pair of versions so moving a label
+  back and forth does not repeat it. Every channel kind shows the prompt, the versions, the pair,
+  the level and up to three explanation lines with a link to the diff, never the template text;
+  the webhook document adds `prompt`, `from_version`, `to_version`, `level` and `behaviour`.
+  Routing rules match prompts with a `prompt` glob.
+- Clients read alert kinds they do not know as `unknown`, so a newer engine's alerts do not break an
+  older command line. `vigily rules set` still refuses kinds it does not know.
 
 ## [0.1.0-beta.2](https://github.com/sayef/vigily/releases/tag/v0.1.0-beta.2) - 2026-11-20
 

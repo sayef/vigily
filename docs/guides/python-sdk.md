@@ -160,6 +160,17 @@ variables by the rules the engine uses.
 without a version) asks the engine each time; `cache_ttl=60` accepts an answer up to 60 seconds old.
 Pushing and labelling need the `ingest` scope, reading needs `read`.
 
+**Drift.** `vigily.prompts.diff(name, from_version=None, to_version=None)` answers how much two
+versions differ ([Prompt drift](http-api.md#prompt-drift)): `level` (`unchanged`, `cosmetic`,
+`minor`, `moderate` or `major`), each check's evidence under `checks`, a one-line `summary`, the
+`explanation` lines and the side-by-side `blocks`. Without versions it compares the newest version
+with `production`, else with the version before:
+
+```python
+d = vigily.prompts.diff("support/answer", 7, 8)
+d["level"], d["summary"]  # "major", "support/answer v7 → v8 (production): major change; ..."
+```
+
 **Linking.** Runs, eval runs and spans record the version they used, and the prompt's links
 (`GET /api/v1/prompts/{name}/links`) count them per version:
 

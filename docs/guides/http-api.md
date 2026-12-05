@@ -135,15 +135,20 @@ newest version and cannot be set. The `vigily prompts` commands use these routes
 
 | Method and path | Scope | Answer |
 |---|---|---|
-| `GET /api/v1/prompts?folder=&tag=&source=&q=` | read | `{prompts}`: each `{name, kind, latest_version, labels, tags, source, connector?, created_at, updated_at}`, by name |
+| `GET /api/v1/prompts?folder=&tag=&source=&q=` | read | `{prompts}`: each `{name, kind, latest_version, labels, tags, source, connector?, created_at, updated_at, drift?}`, by name |
 | `POST /api/v1/prompts` | ingest | `{name, template, kind?, model?, params?, config?, commit_message?, labels?, tags?}` → 201 with the new version, or 200 with the newest version when the content is the same (`created: false`) |
 | `GET /api/v1/prompts/{name}?version=&label=` | read | one version; neither parameter means `production` when it is set, else the newest version |
-| `GET /api/v1/prompts/{name}/versions` | read | `{prompt, versions}`: the head and each version's `{version, labels, model?, commit_message?, author?, created_at, content_hash, changes?}`, newest first |
+| `GET /api/v1/prompts/{name}/versions` | read | `{prompt, versions}`: the head and each version's `{version, labels, model?, commit_message?, author?, created_at, content_hash, changes?, drift?}`, newest first |
 | `GET /api/v1/prompts/{name}/events` | read | `{name, events}`: each `{at, principal, action, version, label?, previous?}`, newest first |
 | `GET /api/v1/prompts/{name}/links?version=` | read | `{name, versions, suites, runs}`: per version `{version, eval_runs, runs, traces}` (newest first, only versions with a link), the prompt suites, and every linked run `{run_id, name, kind, experiment?, created_at, status, version}`, newest first |
 | `PUT /api/v1/prompts/{name}/labels/{label}` | ingest | `{version}` → the head with the label moved |
 | `DELETE /api/v1/prompts/{name}/labels/{label}` | ingest | removes a label → the head |
-| `DELETE /api/v1/prompts/{name}` | admin | the prompt, its versions and its events → `{name, versions}` |
+| `DELETE /api/v1/prompts/{name}` | admin | the prompt, its versions, events and drift verdicts → `{name, versions}` |
+| `GET /api/v1/prompts/{name}/diff?from=&to=` | read | the drift verdict of two versions with the side-by-side `blocks` |
+| `GET /api/v1/prompts/{name}/drift` | read | `{name, verdicts}`: every verdict computed for the prompt, newest `to` first |
+| `GET /api/v1/prompts/{name}/calibration` | read | `{name, steps, quantiles, thresholds, levels}`: the text distance of each step of the history |
+| `GET /api/v1/prompts/settings` | read | the drift settings (below) |
+| `PUT /api/v1/prompts/settings` | admin | the whole settings with the `version` read → the saved settings; 409 when they changed since |
 
 A path names the prompt with each `/` written as `%2F` (`/api/v1/prompts/support%2Fanswer`). A name
 is 1 to 200 letters, digits, `.`, `_`, `-` and `/`, with `/` only between folder names; a label is 1
@@ -183,7 +188,93 @@ left out. A span links through its `prompt: {name, version}` field or the attrib
 Links are computed from runs and traces, so they stay readable after a prompt is deleted.
 
 Prompts with `source: langfuse` are imported by a connector and read-only: pushes and label
-changes answer 409 `prompt_imported`.
+changes answer 409 `prompt_imported`. The name `settings` is reserved for the settings route.
+
+### Prompt drift
+
+When a version is created, or a watched label (`production` by default) moves to it, the engine
+compares it with up to three versions: the one before it (`previous`), the version each watched
+label points at (`label:production`; for a move, the version the label left), and the last
+evaluated version below it (`cumulative`, the newest version with a finished eval run in a prompt
+suite; without one, the version `production` pointed at `cumulative_days` ago). Two pairs of the
+same versions are compared once. `GET .../diff` compares any two versions: without `to`, the
+newest; without `from`, the version `production` points at when that is another one, else the
+version before.
+
+A verdict:
+
+```json
+{"name": "support/answer", "from": 7, "to": 8, "pair": "label:production", "level": "major",
+ "checks": [
+   {"check": "structural", "level": "major",
+    "findings": [{"what": "variable_removed", "level": "major", "detail": "tone"}]},
+   {"check": "text", "level": "moderate", "token_distance": 0.18, "changed_lines": 9,
+    "message": "system", "messages": [{"message": "system", "level": "moderate",
+    "token_distance": 0.18, "changed_lines": 9}]},
+   {"check": "parameters", "level": "minor",
+    "findings": [{"what": "param", "level": "minor", "key": "top_p", "from": 1.0, "to": 0.9}]}],
+ "summary": "support/answer v7 → v8 (production): major change; variable {{tone}} was removed; not evaluated yet.",
+ "explanation": ["Variable {{tone}} was removed; callers that pass it now lose it.",
+                 "System message rewritten: 18 % of its words changed.", "top_p 1.0 → 0.9."],
+ "computed_at": 1796511804000000, "config_digest": "aafdeb9e4de4c43b"}
+```
+
+`level` is `unchanged`, `cosmetic`, `minor`, `moderate` or `major`, the highest of the checks:
+
+| Check | Finding | Level |
+|---|---|---|
+| structural | kind changed; variable removed or renamed; system message added or removed; `response_format`, `tools`, `functions`, `tool_choice` or `function_call` changed (params or config, as canonical JSON) | major |
+| structural | variable added; placeholder added or removed; messages added, removed or reordered; an output-format phrase ("respond in JSON", "return only", a code fence, a JSON schema, ...) added or removed; the number of few-shot examples changed | moderate |
+| structural | few-shot content changed (same number) | minor |
+| text | token distance (below) of 0.25 or more | major |
+| text | from 0.05 | moderate |
+| text | above 0 | minor |
+| text | whitespace or letter case only | cosmetic |
+| parameters | `model` changed (any difference, a dated suffix included) | major |
+| parameters | `temperature` moved by 0.3 or more, or to or from 0; `max_tokens` lowered or added | moderate |
+| parameters | any other `params` or `config` key | minor |
+
+**Text.** Each message is compared with its counterpart: by role and position when a role has as
+many messages in both versions, else the closest pairs first. Messages without a counterpart are
+structural findings. Both texts are normalised (Unicode NFC, `\r\n` → `\n`, trailing whitespace
+stripped, runs of spaces collapsed, every `{{variable}}` written `{{}}`, so a renamed variable is a
+structural finding only) and split into words, numbers and single punctuation marks. The token
+distance is their Levenshtein distance divided by the longer token count (above 20 000 tokens a side,
+one minus a line diff's similarity ratio). The prompt's text level is its most changed message's,
+named in `message`. Few-shot examples are user/assistant pairs before the last user message, or in
+a text prompt blocks opened by lines such as `Example:`, `Input:` or `Q:`.
+
+Text size predicts the effect of an edit poorly, so the levels sort and explain changes; they never
+say whether the new version is better. A verdict is kept with the digest of the thresholds it used
+and computed again after they change. `vigily prompts calibrate` shows how far each step of a
+prompt's history moved its text, to set the thresholds from.
+
+`blocks` (the diff route only) holds one block per message, `{message, from_role?, to_role?,
+lines}`, removed messages where they were; each line is `{tag: equal|delete|insert, old?, new?,
+spans}`, and a span `{text, changed?}` marks the words that differ.
+
+**Alerts.** The pair with the highest level sends one `prompt_drift` alert when that level reaches
+`alert_level` (`moderate`): a warning for moderate, critical for major. Its dedupe key
+`prompt/{name}/{from}->{to}/static` keeps a label moved back and forth from repeating it. The alert
+names the prompt (`prompt`), the versions (`prompt_versions: {from, to}`) and `prompt_drift: {pair,
+level, summary, explanation}` with at most three explanation lines; template text is never part of
+an alert. The head's `drift` is the last such verdict `{from, to, pair, level, summary,
+computed_at}`; each version's `drift` is its level against the version before.
+
+**Settings.**
+
+```json
+{"version": 2,
+ "thresholds": {"text_moderate": 0.05, "text_major": 0.25, "temperature": 0.3},
+ "watched_labels": ["production"], "alert_level": "moderate", "notify_on": [],
+ "cumulative_days": 30,
+ "prompts": {"support/answer": {"alert_level": "major", "watched_labels": ["production", "staging"],
+                                "thresholds": {"text_moderate": 0.1, "text_major": 0.4, "temperature": 0.3}}}}
+```
+
+`prompts` overrides `thresholds`, `watched_labels`, `alert_level` and `notify_on` per prompt name.
+`alert_level` is `cosmetic`, `minor`, `moderate` or `major`. The thresholds need `0 < text_moderate <
+text_major <= 1`, and `cumulative_days` 1 to 365. Saving writes `prompts.settings` to the audit trail.
 
 ## Notification channels
 
@@ -259,10 +350,12 @@ A `webhook` channel (and `[alerts] webhook`) posts this JSON document (`Content-
 }
 ```
 
-`kind` is `behaviour_drift`, `data_drift`, `schedule_failed`, or `test` for a test send; `severity`
-is `warning` or `critical`; `created_at` is in UTC microseconds and `time` is the same instant in
+`kind` is `behaviour_drift`, `data_drift`, `schedule_failed`, `prompt_drift`, or `test` for a test
+send; `severity` is `warning` or `critical`; `created_at` is in UTC microseconds and `time` is the same instant in
 RFC 3339; `url` opens the alert's page in the web app (`--public-url`, else the engine's own
-address). With a `signing_key`, each request carries `X-Vigily-Timestamp` (Unix seconds) and
+address). A `prompt_drift` alert adds `prompt` (the name), `from_version`, `to_version`, `level`
+(the static level) and `behaviour` (the behavioural verdict, when there is one); its `url` opens the
+diff, and the template text is never included. With a `signing_key`, each request carries `X-Vigily-Timestamp` (Unix seconds) and
 `X-Vigily-Signature: sha256=<hex>`, the HMAC-SHA256 of `<timestamp>.<body>` under the key. A
 receiver recomputes it over the raw body, compares in constant time and refuses timestamps more
 than a few minutes old:
