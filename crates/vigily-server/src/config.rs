@@ -254,8 +254,7 @@ impl Config {
             if !names.insert(&s.name) {
                 return Err(format!("schedule {:?} is defined twice", s.name));
             }
-            let cron = croner::Cron::new(&s.cron)
-                .parse()
+            let cron = crate::scheduler::parse_cron(&s.cron)
                 .map_err(|e| format!("schedule {:?}: cron {:?}: {e}", s.name, s.cron))?;
             // Expressions such as `0 2 30 2 *` (February 30) parse but never fire.
             let now = chrono::Utc::now();
