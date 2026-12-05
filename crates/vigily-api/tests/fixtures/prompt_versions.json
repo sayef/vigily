@@ -1,0 +1,45 @@
+{
+  "prompt": {
+    "name": "support/answer",
+    "kind": "chat",
+    "latest_version": 2,
+    "labels": {
+      "production": 1,
+      "staging": 2
+    },
+    "tags": [
+      "support"
+    ],
+    "source": "vigily",
+    "created_at": 1795000000000000,
+    "updated_at": 1796400000000000
+  },
+  "versions": [
+    {
+      "version": 2,
+      "labels": [
+        "staging"
+      ],
+      "model": "example-model",
+      "commit_message": "Shorter answers",
+      "author": "token:ci",
+      "created_at": 1796400000000000,
+      "content_hash": "9df5bf22555cd3ddb9ef62328a3fa421",
+      "changes": {
+        "from": 1,
+        "added": 1,
+        "removed": 1
+      }
+    },
+    {
+      "version": 1,
+      "labels": [
+        "production"
+      ],
+      "model": "example-model",
+      "author": "local",
+      "created_at": 1795000000000000,
+      "content_hash": "7c1d0e5a9b3f42d68e0a1b2c3d4e5f60"
+    }
+  ]
+}

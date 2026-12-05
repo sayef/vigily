@@ -1,0 +1,955 @@
+//! The prompt registry o                hanges: None, a [`RecordStore`]: prompt heads, immutable versions and label events.
+//!
+//! This module owns the key layout; every other part of vigily goes through these functions.
+//!
+//! | Key | Value |
+//! |---|---|
+//! | `prm/{name}` | [`Prompt`]: kind, newest version, labels, tags |
+//! | `prv/{name}/{version:010}` | [`PromptVersion`], never rewritten |
+//! | `pre/{name}/{at:020}-{n:03}` | [`PromptEvent`]: a version created, a label set or removed |
+//!
+//! Prompt names may hold `/` (folders), which also separates key segments, so `{name}` is the name
+//! with every `/` written as `%2F` (names cannot contain `%`). Without that, the versions of
+//! `support` would be read with those of `support/answer`. Dataset names allow no `/`, so their
+//! keys needed no escaping.
+//!
+//! A push writes the version first, then its events, then the head, so a reader that sees a head
+//! finds every version it names; versions above the head's `latest_version` belong to a push that
+//! did not finish and are hidden. Writes are not serialised here: the engine holds one lock
+//! around every change to the registry.
+//!
+//! A push whose content hash equals the newest version's makes no version. I compare with the
+//! newest version only, so going back to an older text is a new version (with its own number
+//! and events), which keeps the history in the order things happened.
+
+use std::collections::BTreeSet;
+
+use serde_json::{Map, Value};
+use unicode_normalization::UnicodeNormalization;
+use vigily_api::prompts::{
+    check_label, check_name, ChatEntry, LineChanges, NewPromptVersion, Prompt, PromptAction,
+    PromptEvent, PromptQuery, PromptSource, PromptVersion, PromptVersionSummary, PromptVersions,
+    PromptsQuery, Template, DEFAULT_LABEL,
+};
+
+use crate::error::{Error, Result};
+use crate::evals::canonical_json;
+use crate::records::RecordStore;
+use crate::store::now_micros;
+
+/// UTC microseconds that never repeat in this process, so two changes in the same microsecond
+/// still get distinct, ordered event keys.
+fn tick() -> i64 {
+    static LAST: parking_lot::Mutex<i64> = parking_lot::Mutex::new(0);
+    let mut last = LAST.lock();
+    *last = now_micros().max(*last + 1);
+    *last
+}
+
+/// The largest template accepted, in bytes of text.
+pub const MAX_TEMPLATE: usize = 1024 * 1024;
+/// The most entries of a chat template.
+pub const MAX_MESSAGES: usize = 1000;
+/// The largest `params` or `config`, in bytes of JSON.
+pub const MAX_SETTINGS: usize = 256 * 1024;
+/// The most labels set by one push.
+pub const MAX_PUSH_LABELS: usize = 20;
+/// The most tags of a prompt.
+pub const MAX_TAGS: usize = 50;
+
+/// A prompt name as a key segment.
+fn esc(name: &str) -> String {
+    name.replace('/', "%2F")
+}
+
+fn head_key(name: &str) -> String {
+    format!("prm/{}", esc(name))
+}
+
+fn version_key(name: &str, version: u32) -> String {
+    format!("prv/{}/{version:010}", esc(name))
+}
+
+fn versions_prefix(name: &str) -> String {
+    format!("prv/{}/", esc(name))
+}
+
+fn events_prefix(name: &str) -> String {
+    format!("pre/{}/", esc(name))
+}
+
+fn from_value<T: serde::de::DeserializeOwned>(v: Value) -> Result<T> {
+    serde_json::from_value(v).map_err(|e| Error::Storage(format!("bad prompt record: {e}")))
+}
+
+fn to_value<T: serde::Serialize>(v: &T) -> Result<Value> {
+    serde_json::to_value(v).map_err(|e| Error::Storage(e.to_string()))
+}
+
+fn invalid(m: impl Into<String>) -> Error {
+    Error::InvalidArgument(m.into())
+}
+
+/// The content hash of a version: BLAKE3 over the canonical JSON of template, model, params and
+/// config (object keys sorted), with all text in Unicode NFC, so the same text typed on systems
+/// that compose accents differently hashes the same. The first 32 hex digits (128 bits).
+pub fn content_hash(
+    template: &Template,
+    model: Option<&str>,
+    params: &Map<String, Value>,
+    config: &Map<String, Value>,
+) -> String {
+    let content = serde_json::json!({
+        "template": template,
+        "model": model,
+        "params": params,
+        "config": config,
+    });
+    let text: String = canonical_json(&content).nfc().collect();
+    blake3::hash(text.as_bytes()).to_hex()[..32].to_string()
+}
+
+/// The template lines `next` adds and removes against version `prev` (a Myers line diff of
+/// [`Template::to_text`]).
+pub fn line_changes(prev: &PromptVersion, next: &Template) -> LineChanges {
+    let (a, b) = (prev.template.to_text(), next.to_text());
+    let diff = similar::TextDiff::from_lines(&a, &b);
+    let (mut added, mut removed) = (0, 0);
+    for c in diff.iter_all_changes() {
+        match c.tag() {
+            similar::ChangeTag::Insert => added += 1,
+            similar::ChangeTag::Delete => removed += 1,
+            similar::ChangeTag::Equal => {}
+        }
+    }
+    LineChanges {
+        from: prev.version,
+        added,
+        removed,
+    }
+}
+
+/// Checks a template.
+fn check_template(t: &Template) -> Result<()> {
+    let size = match t {
+        Template::Text(s) => s.len(),
+        Template::Chat(entries) => {
+            if entries.is_empty() {
+                return Err(invalid("a chat template needs at least one message"));
+            }
+            if entries.len() > MAX_MESSAGES {
+                return Err(invalid(format!(
+                    "a chat template holds at most {MAX_MESSAGES} entries"
+                )));
+            }
+            let mut size = 0;
+            for (i, e) in entries.iter().enumerate() {
+                match e {
+                    ChatEntry::Message { role, content } => {
+                        let ok = !role.is_empty()
+                            && role.len() <= 64
+                            && role
+                                .chars()
+                                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'));
+                        if !ok {
+                            return Err(invalid(format!(
+                                "message {} has role {role:?}; a role is 1 to 64 letters, digits, \
+                                 '_' or '-' (system, user, assistant)",
+                                i + 1
+                            )));
+                        }
+                        size += content.len();
+                    }
+                    ChatEntry::Placeholder { placeholder } => {
+                        let refs =
+                            vigily_api::prompts::variables(&format!("{{{{{placeholder}}}}}"));
+                        if refs.len() != 1 || refs[0] != *placeholder || placeholder.len() > 64 {
+                            return Err(invalid(format!(
+                                "entry {} is a placeholder named {placeholder:?}; a placeholder \
+                                 name is up to 64 letters, digits, '_', '.' or '-', starting with \
+                                 a letter or '_'",
+                                i + 1
+                            )));
+                        }
+                    }
+                }
+            }
+            size
+        }
+    };
+    if size > MAX_TEMPLATE {
+        return Err(invalid(format!(
+            "the template is {size} bytes; at most {MAX_TEMPLATE} are accepted"
+        )));
+    }
+    if matches!(t, Template::Text(s) if s.trim().is_empty()) {
+        return Err(invalid("the template is empty"));
+    }
+    Ok(())
+}
+
+fn check_push(req: &NewPromptVersion) -> Result<()> {
+    check_name(&req.name).map_err(invalid)?;
+    check_template(&req.template)?;
+    if let Some(k) = req.kind {
+        if k != req.template.kind() {
+            return Err(invalid(format!(
+                "kind is {} but the template is {} (a string is a text template, a list of \
+                 messages a chat template)",
+                k.as_str(),
+                req.template.kind().as_str()
+            )));
+        }
+    }
+    if req
+        .model
+        .as_ref()
+        .is_some_and(|m| m.trim().is_empty() || m.len() > 256)
+    {
+        return Err(invalid("model must be 1 to 256 characters"));
+    }
+    for (what, m) in [("params", &req.params), ("config", &req.config)] {
+        let n = Value::Object(m.clone()).to_string().len();
+        if n > MAX_SETTINGS {
+            return Err(invalid(format!(
+                "{what} is {n} bytes of JSON; at most {MAX_SETTINGS} are accepted"
+            )));
+        }
+    }
+    if req
+        .commit_message
+        .as_ref()
+        .is_some_and(|m| m.chars().count() > 2000)
+    {
+        return Err(invalid("a commit message is at most 2000 characters"));
+    }
+    if req.labels.len() > MAX_PUSH_LABELS {
+        return Err(invalid(format!(
+            "a push sets at most {MAX_PUSH_LABELS} labels"
+        )));
+    }
+    for l in &req.labels {
+        check_label(l).map_err(invalid)?;
+    }
+    if let Some(tags) = &req.tags {
+        if tags.len() > MAX_TAGS {
+            return Err(invalid(format!("a prompt has at most {MAX_TAGS} tags")));
+        }
+        if let Some(t) = tags
+            .iter()
+            .find(|t| t.trim().is_empty() || t.chars().count() > 64)
+        {
+            return Err(invalid(format!("tag {t:?} must be 1 to 64 characters")));
+        }
+    }
+    Ok(())
+}
+
+/// The head of prompt `name`, if it exists.
+pub async fn prompt(rs: &dyn RecordStore, name: &str) -> Result<Option<Prompt>> {
+    check_name(name).map_err(invalid)?;
+    rs.get(&head_key(name))
+        .await?
+        .map(from_value::<Prompt>)
+        .transpose()
+}
+
+async fn head(rs: &dyn RecordStore, name: &str) -> Result<Prompt> {
+    prompt(rs, name)
+        .await?
+        .ok_or_else(|| Error::NotFound(format!("prompt {name}")))
+}
+
+/// Every prompt that matches `q`, by name.
+pub async fn prompts(rs: &dyn RecordStore, q: &PromptsQuery) -> Result<Vec<Prompt>> {
+    let folder = q
+        .folder
+        .as_deref()
+        .map(|f| f.trim_matches('/'))
+        .filter(|f| !f.is_empty())
+        .map(|f| format!("{f}/"));
+    let text =
+        q.q.as_deref()
+            .map(|t| t.trim().to_lowercase())
+            .filter(|t| !t.is_empty());
+    let mut out = Vec::new();
+    for (_, v) in rs.scan("prm/").await? {
+        let p: Prompt = from_value(v)?;
+        let keep = folder
+            .as_ref()
+            .is_none_or(|f| p.name.starts_with(f.as_str()))
+            && q.tag.as_ref().is_none_or(|t| p.tags.contains(t))
+            && q.source.is_none_or(|s| p.source == s)
+            && text
+                .as_ref()
+                .is_none_or(|t| p.name.to_lowercase().contains(t.as_str()));
+        if keep {
+            out.push(p);
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+/// Version `version` of a prompt whose head is `p`, as stored (without labels).
+async fn stored_version(rs: &dyn RecordStore, p: &Prompt, version: u32) -> Result<PromptVersion> {
+    let missing = || Error::NotFound(format!("prompt {} version {version}", p.name));
+    if version == 0 || version > p.latest_version {
+        return Err(missing());
+    }
+    from_value(
+        rs.get(&version_key(&p.name, version))
+            .await?
+            .ok_or_else(missing)?,
+    )
+}
+
+/// The version `q` asks for: a version number, a label (`latest` is the newest version), or
+/// neither for `production` when it is set and the newest version otherwise. The answer lists
+/// the labels that point at it.
+pub async fn resolve(rs: &dyn RecordStore, name: &str, q: &PromptQuery) -> Result<PromptVersion> {
+    let p = head(rs, name).await?;
+    let version = match (q.version, q.label.as_deref()) {
+        (Some(_), Some(_)) => return Err(invalid("ask for a version or a label, not both")),
+        (Some(v), None) => v,
+        (None, Some(vigily_api::prompts::LATEST)) => p.latest_version,
+        (None, Some(l)) => *p
+            .labels
+            .get(l)
+            .ok_or_else(|| Error::NotFound(format!("prompt {name} has no label {l}")))?,
+        (None, None) => p
+            .labels
+            .get(DEFAULT_LABEL)
+            .copied()
+            .unwrap_or(p.latest_version),
+    };
+    let mut v = stored_version(rs, &p, version).await?;
+    v.labels = p.labels_of(v.version);
+    Ok(v)
+}
+
+/// Every version of a prompt, newest first, with the labels that point at each.
+pub async fn versions(rs: &dyn RecordStore, name: &str) -> Result<PromptVersions> {
+    let p = head(rs, name).await?;
+    let mut versions = Vec::new();
+    for (_, v) in rs.scan(&versions_prefix(name)).await? {
+        let v: PromptVersion = from_value(v)?;
+        if v.version > p.latest_version {
+            continue;
+        }
+        versions.push(PromptVersionSummary {
+            version: v.version,
+            labels: p.labels_of(v.version),
+            model: v.model,
+            commit_message: v.commit_message,
+            author: v.author,
+            created_at: v.created_at,
+            content_hash: v.content_hash,
+            changes: v.changes,
+        });
+    }
+    versions.reverse();
+    Ok(PromptVersions {
+        prompt: p,
+        versions,
+    })
+}
+
+/// The changes to a prompt, newest first.
+pub async fn events(rs: &dyn RecordStore, name: &str) -> Result<Vec<PromptEvent>> {
+    head(rs, name).await?;
+    let mut out: Vec<PromptEvent> = rs
+        .scan(&events_prefix(name))
+        .await?
+        .into_iter()
+        .map(|(_, v)| from_value(v))
+        .collect::<Result<_>>()?;
+    out.reverse();
+    Ok(out)
+}
+
+/// What a push or a label change did.
+#[derive(Clone, Debug)]
+pub struct Change {
+    pub prompt: Prompt,
+    /// The pushed version (with its labels and `created`); `None` for a label change.
+    pub version: Option<PromptVersion>,
+    /// The events it recorded, in order; empty when nothing changed.
+    pub events: Vec<PromptEvent>,
+}
+
+/// Writes the rows of a change: a new version first, then its events, then the head.
+async fn write(
+    rs: &dyn RecordStore,
+    new_version: Option<&PromptVersion>,
+    events: &[PromptEvent],
+    head: &Prompt,
+) -> Result<()> {
+    let mut rows = Vec::new();
+    if let Some(v) = new_version {
+        rows.push((version_key(&v.name, v.version), to_value(v)?));
+    }
+    for (i, e) in events.iter().enumerate() {
+        rows.push((
+            format!("{}{:020}-{i:03}", events_prefix(&head.name), e.at),
+            to_value(e)?,
+        ));
+    }
+    rows.push((head_key(&head.name), to_value(head)?));
+    rs.put(rows).await?;
+    rs.flush().await
+}
+
+/// Points `label` at `version` in `p`, returning the event when it moved.
+fn move_label(
+    p: &mut Prompt,
+    label: &str,
+    version: u32,
+    at: i64,
+    principal: &str,
+) -> Option<PromptEvent> {
+    let previous = p.labels.insert(label.to_string(), version);
+    (previous != Some(version)).then(|| PromptEvent {
+        at,
+        principal: principal.to_string(),
+        action: PromptAction::Labelled,
+        version,
+        label: Some(label.to_string()),
+        previous,
+    })
+}
+
+/// Pushes a version of a prompt pushed to vigily (the caller refuses imported prompts). A push
+/// equal to the newest version makes none and answers that version with `created: false`; its
+/// labels and tags still apply.
+pub async fn push(rs: &dyn RecordStore, req: NewPromptVersion, principal: &str) -> Result<Change> {
+    check_push(&req)?;
+    let at = tick();
+    let kind = req.template.kind();
+    let existing = prompt(rs, &req.name).await?;
+    if let Some(p) = &existing {
+        if p.kind != kind {
+            return Err(Error::Conflict(format!(
+                "prompt {} is a {} prompt and stays one; push a {} template, or use a new name",
+                p.name,
+                p.kind.as_str(),
+                p.kind.as_str()
+            )));
+        }
+    }
+    let hash = content_hash(
+        &req.template,
+        req.model.as_deref(),
+        &req.params,
+        &req.config,
+    );
+    let newest = match &existing {
+        Some(p) => Some(stored_version(rs, p, p.latest_version).await?),
+        None => None,
+    };
+    let mut p = existing.unwrap_or_else(|| Prompt {
+        name: req.name.clone(),
+        kind,
+        latest_version: 0,
+        labels: Default::default(),
+        tags: Vec::new(),
+        source: PromptSource::Vigily,
+        connector: None,
+        created_at: at,
+        updated_at: at,
+    });
+    let mut events = Vec::new();
+    let (mut version, created) = match newest {
+        Some(n) if n.content_hash == hash => (n, false),
+        newest => {
+            let changes = newest.as_ref().map(|n| line_changes(n, &req.template));
+            let v = PromptVersion {
+                name: req.name.clone(),
+                version: p.latest_version + 1,
+                kind,
+                variables: req.template.variables(),
+                template: req.template,
+                model: req.model,
+                params: req.params,
+                config: req.config,
+                commit_message: req.commit_message.filter(|m| !m.trim().is_empty()),
+                author: Some(principal.to_string()),
+                created_at: at,
+                source: PromptSource::Vigily,
+                upstream: None,
+                content_hash: hash,
+                changes,
+                labels: Vec::new(),
+                created: None,
+            };
+            events.push(PromptEvent {
+                at,
+                principal: principal.to_string(),
+                action: PromptAction::Created,
+                version: v.version,
+                label: None,
+                previous: None,
+            });
+            p.latest_version = v.version;
+            (v, true)
+        }
+    };
+    let labels: BTreeSet<&String> = req.labels.iter().collect();
+    for l in labels {
+        events.extend(move_label(&mut p, l, version.version, at, principal));
+    }
+    let mut tags_changed = false;
+    if let Some(mut tags) = req.tags {
+        let mut seen = BTreeSet::new();
+        tags.retain(|t| seen.insert(t.clone()));
+        tags_changed = tags != p.tags;
+        p.tags = tags;
+    }
+    if !events.is_empty() || tags_changed {
+        p.updated_at = at;
+        write(rs, created.then_some(&version), &events, &p).await?;
+    }
+    version.labels = p.labels_of(version.version);
+    version.created = Some(created);
+    Ok(Change {
+        prompt: p,
+        version: Some(version),
+        events,
+    })
+}
+
+/// Points `label` at `version`. Setting a label where it already points changes nothing.
+pub async fn set_label(
+    rs: &dyn RecordStore,
+    name: &str,
+    label: &str,
+    version: u32,
+    principal: &str,
+) -> Result<Change> {
+    check_label(label).map_err(invalid)?;
+    let mut p = head(rs, name).await?;
+    stored_version(rs, &p, version).await?;
+    let at = tick();
+    let events: Vec<PromptEvent> = move_label(&mut p, label, version, at, principal)
+        .into_iter()
+        .collect();
+    if !events.is_empty() {
+        p.updated_at = at;
+        write(rs, None, &events, &p).await?;
+    }
+    Ok(Change {
+        prompt: p,
+        version: None,
+        events,
+    })
+}
+
+/// Removes `label`. Removing a label that is not set changes nothing.
+pub async fn remove_label(
+    rs: &dyn RecordStore,
+    name: &str,
+    label: &str,
+    principal: &str,
+) -> Result<Change> {
+    check_label(label).map_err(invalid)?;
+    let mut p = head(rs, name).await?;
+    let at = tick();
+    let events: Vec<PromptEvent> = match p.labels.remove(label) {
+        Some(version) => vec![PromptEvent {
+            at,
+            principal: principal.to_string(),
+            action: PromptAction::Unlabelled,
+            version,
+            label: Some(label.to_string()),
+            previous: None,
+        }],
+        None => Vec::new(),
+    };
+    if !events.is_empty() {
+        p.updated_at = at;
+        write(rs, None, &events, &p).await?;
+    }
+    Ok(Change {
+        prompt: p,
+        version: None,
+        events,
+    })
+}
+
+/// Deletes a prompt: its head, versions and events. Returns how many versions it had.
+pub async fn delete(rs: &dyn RecordStore, name: &str) -> Result<u32> {
+    let p = head(rs, name).await?;
+    // The head goes first: a prompt without a head is gone, even if deleting the rest fails.
+    rs.delete(vec![head_key(name)]).await?;
+    let mut keys = rs.keys(&versions_prefix(name)).await?;
+    keys.extend(rs.keys(&events_prefix(name)).await?);
+    if !keys.is_empty() {
+        rs.delete(keys).await?;
+    }
+    rs.flush().await?;
+    Ok(p.latest_version)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::records::MemoryRecords;
+    use serde_json::json;
+
+    fn new(name: &str, template: Value) -> NewPromptVersion {
+        NewPromptVersion {
+            name: name.into(),
+            template: serde_json::from_value(template).unwrap(),
+            kind: None,
+            model: Some("example-model".into()),
+            params: json!({"temperature": 0.2}).as_object().unwrap().clone(),
+            config: Map::new(),
+            commit_message: None,
+            labels: Vec::new(),
+            tags: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn pushes_make_sequential_immutable_versions_and_repeat_pushes_are_idempotent() {
+        let rs = MemoryRecords::new();
+        let c = push(
+            &rs,
+            new("support/answer", json!("Answer {{question}}")),
+            "local",
+        )
+        .await
+        .unwrap();
+        let v1 = c.version.unwrap();
+        assert_eq!((v1.version, v1.created), (1, Some(true)));
+        assert_eq!(v1.variables, ["question"]);
+        assert_eq!(v1.author.as_deref(), Some("local"));
+        assert!(v1.changes.is_none());
+
+        let again = push(
+            &rs,
+            new("support/answer", json!("Answer {{question}}")),
+            "ci",
+        )
+        .await
+        .unwrap();
+        let same = again.version.unwrap();
+        assert_eq!((same.version, same.created), (1, Some(false)));
+        assert!(again.events.is_empty());
+
+        let mut req = new("support/answer", json!("Answer {{ question }} briefly."));
+        req.labels = vec!["production".into()];
+        req.commit_message = Some("Shorter answers".into());
+        let c = push(&rs, req, "ci").await.unwrap();
+        let v2 = c.version.unwrap();
+        assert_eq!(v2.version, 2);
+        assert_eq!(v2.labels, ["production"]);
+        let changes = v2.changes.unwrap();
+        assert_eq!((changes.from, changes.added, changes.removed), (1, 1, 1));
+        let actions: Vec<_> = c.events.iter().map(|e| e.action).collect();
+        assert_eq!(actions, [PromptAction::Created, PromptAction::Labelled]);
+
+        // Going back to the first text is a new version.
+        let v3 = push(
+            &rs,
+            new("support/answer", json!("Answer {{question}}")),
+            "ci",
+        )
+        .await
+        .unwrap()
+        .version
+        .unwrap();
+        assert_eq!(v3.version, 3);
+        assert_eq!(v3.content_hash, v1.content_hash);
+
+        // A prompt in the folder is not mixed up with a prompt named like the folder.
+        push(&rs, new("support", json!("Other")), "ci")
+            .await
+            .unwrap();
+        assert_eq!(versions(&rs, "support").await.unwrap().versions.len(), 1);
+        let all = versions(&rs, "support/answer").await.unwrap();
+        assert_eq!(
+            all.versions.iter().map(|v| v.version).collect::<Vec<_>>(),
+            [3, 2, 1]
+        );
+
+        // The default answer is production, else the newest version.
+        let q = PromptQuery::default();
+        assert_eq!(resolve(&rs, "support/answer", &q).await.unwrap().version, 2);
+        assert_eq!(resolve(&rs, "support", &q).await.unwrap().version, 1);
+        let latest = PromptQuery {
+            label: Some("latest".into()),
+            ..q.clone()
+        };
+        assert_eq!(
+            resolve(&rs, "support/answer", &latest)
+                .await
+                .unwrap()
+                .version,
+            3
+        );
+        let e = resolve(
+            &rs,
+            "support/answer",
+            &PromptQuery {
+                version: Some(9),
+                ..q
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(e, Error::NotFound(_)), "{e}");
+    }
+
+    #[tokio::test]
+    async fn labels_move_and_every_move_is_an_event() {
+        let rs = MemoryRecords::new();
+        for t in ["one", "two", "three"] {
+            push(&rs, new("p", json!(t)), "local").await.unwrap();
+        }
+        assert_eq!(
+            set_label(&rs, "p", "production", 1, "a")
+                .await
+                .unwrap()
+                .events
+                .len(),
+            1
+        );
+        assert!(set_label(&rs, "p", "production", 1, "a")
+            .await
+            .unwrap()
+            .events
+            .is_empty());
+        let moved = set_label(&rs, "p", "production", 3, "b").await.unwrap();
+        assert_eq!(moved.events[0].previous, Some(1));
+        assert_eq!(moved.prompt.labels["production"], 3);
+        assert!(set_label(&rs, "p", "latest", 1, "a").await.is_err());
+        assert!(matches!(
+            set_label(&rs, "p", "staging", 4, "a").await.unwrap_err(),
+            Error::NotFound(_)
+        ));
+        let removed = remove_label(&rs, "p", "production", "c").await.unwrap();
+        assert_eq!(removed.events[0].action, PromptAction::Unlabelled);
+        assert!(removed.prompt.labels.is_empty());
+        assert!(remove_label(&rs, "p", "production", "c")
+            .await
+            .unwrap()
+            .events
+            .is_empty());
+
+        let ev = events(&rs, "p").await.unwrap();
+        let summary: Vec<_> = ev
+            .iter()
+            .map(|e| (e.action.as_str(), e.version, e.principal.as_str()))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("unlabelled", 3, "c"),
+                ("labelled", 3, "b"),
+                ("labelled", 1, "a"),
+                ("created", 3, "local"),
+                ("created", 2, "local"),
+                ("created", 1, "local"),
+            ]
+        );
+        assert_eq!(delete(&rs, "p").await.unwrap(), 3);
+        assert!(prompt(&rs, "p").await.unwrap().is_none());
+        assert!(rs.keys("prv/").await.unwrap().is_empty());
+        assert!(rs.keys("pre/").await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn kinds_never_change_and_bad_pushes_are_refused() {
+        let rs = MemoryRecords::new();
+        push(
+            &rs,
+            new("chat", json!([{"role": "user", "content": "Hi"}])),
+            "l",
+        )
+        .await
+        .unwrap();
+        let e = push(&rs, new("chat", json!("Hi")), "l").await.unwrap_err();
+        assert!(matches!(e, Error::Conflict(_)), "{e}");
+        let mut k = new("x", json!("Hi"));
+        k.kind = Some(vigily_api::prompts::PromptKind::Chat);
+        assert!(push(&rs, k, "l").await.is_err());
+        for (name, t) in [
+            ("a//b", json!("Hi")),
+            ("empty", json!("  ")),
+            ("nochat", json!([])),
+            ("role", json!([{"role": "", "content": "x"}])),
+            ("ph", json!([{"placeholder": "two words"}])),
+        ] {
+            assert!(push(&rs, new(name, t), "l").await.is_err(), "{name}");
+        }
+        let mut l = new("y", json!("Hi"));
+        l.labels = vec!["latest".into()];
+        assert!(push(&rs, l, "l").await.is_err());
+    }
+
+    #[test]
+    fn content_hashes_ignore_key_order_and_unicode_composition() {
+        let t = |s: &str| Template::Text(s.into());
+        let p1 = json!({"temperature": 0.2, "top_p": 1.0});
+        let p2 = json!({"top_p": 1.0, "temperature": 0.2});
+        let (p1, p2) = (p1.as_object().unwrap(), p2.as_object().unwrap());
+        let none = Map::new();
+        let composed = content_hash(&t("\u{e9}t\u{e9}"), Some("m"), p1, &none);
+        assert_eq!(
+            composed,
+            content_hash(&t("e\u{301}te\u{301}"), Some("m"), p2, &none)
+        );
+        assert_eq!(composed.len(), 32);
+        assert_ne!(composed, content_hash(&t("ete"), Some("m"), p1, &none));
+        assert_ne!(composed, content_hash(&t("\u{e9}t\u{e9}"), None, p1, &none));
+    }
+
+    #[tokio::test]
+    async fn listing_filters_by_folder_tag_source_and_text() {
+        let rs = MemoryRecords::new();
+        for name in [
+            "support/answer",
+            "support/triage",
+            "supported",
+            "sales/pitch",
+        ] {
+            let mut r = new(name, json!("x"));
+            r.tags = Some(vec![if name.starts_with("sales") {
+                "b2b"
+            } else {
+                "help"
+            }
+            .into()]);
+            push(&rs, r, "l").await.unwrap();
+        }
+        let names = |ps: Vec<Prompt>| ps.into_iter().map(|p| p.name).collect::<Vec<_>>();
+        let q = |f: &str| PromptsQuery {
+            folder: Some(f.into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            names(prompts(&rs, &q("support/")).await.unwrap()),
+            ["support/answer", "support/triage"]
+        );
+        let tag = PromptsQuery {
+            tag: Some("b2b".into()),
+            ..Default::default()
+        };
+        assert_eq!(names(prompts(&rs, &tag).await.unwrap()), ["sales/pitch"]);
+        let text = PromptsQuery {
+            q: Some("TRI".into()),
+            source: Some(PromptSource::Vigily),
+            ..Default::default()
+        };
+        assert_eq!(
+            names(prompts(&rs, &text).await.unwrap()),
+            ["support/triage"]
+        );
+    }
+
+    #[cfg(feature = "kv0")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn names_with_folders_round_trip_through_kv0() {
+        let dir = tempfile::tempdir().unwrap();
+        let rs = crate::records::Kv0Records::open(dir.path().to_str().unwrap())
+            .await
+            .unwrap();
+        push(&rs, new("team/support/answer", json!("A {{q}}")), "l")
+            .await
+            .unwrap();
+        push(&rs, new("team/support/answer", json!("B {{q}}")), "l")
+            .await
+            .unwrap();
+        push(&rs, new("team", json!("C")), "l").await.unwrap();
+        set_label(&rs, "team/support/answer", "production", 1, "l")
+            .await
+            .unwrap();
+        let v = resolve(&rs, "team/support/answer", &PromptQuery::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            (v.version, v.labels.clone()),
+            (1, vec!["production".to_string()])
+        );
+        assert_eq!(
+            versions(&rs, "team/support/answer")
+                .await
+                .unwrap()
+                .versions
+                .len(),
+            2
+        );
+        assert_eq!(events(&rs, "team").await.unwrap().len(), 1);
+        assert_eq!(prompts(&rs, &Default::default()).await.unwrap().len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod fixtures {
+    use super::*;
+
+    /// The content hashes in vigily-api's wire fixtures are the ones the engine computes.
+    #[test]
+    fn fixture_hashes_are_real() {
+        for name in ["prompt_version", "prompt_version_text"] {
+            let path = format!(
+                "{}/../vigily-api/tests/fixtures/{name}.json",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            let v: PromptVersion =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let got = content_hash(&v.template, v.model.as_deref(), &v.params, &v.config);
+            assert_eq!(v.content_hash, got, "{name}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod diffs {
+    use super::*;
+
+    fn version(t: Template) -> PromptVersion {
+        PromptVersion {
+            name: "p".into(),
+            version: 4,
+            kind: t.kind(),
+            variables: Vec::new(),
+            template: t,
+            model: None,
+            params: Map::new(),
+            config: Map::new(),
+            commit_message: None,
+            author: None,
+            created_at: 0,
+            source: PromptSource::Vigily,
+            upstream: None,
+            content_hash: String::new(),
+            changes: None,
+            labels: Vec::new(),
+            created: None,
+        }
+    }
+
+    #[test]
+    fn line_changes_count_added_and_removed_lines() {
+        let a = version(Template::Text("one\ntwo\nthree\n".into()));
+        let c = line_changes(&a, &Template::Text("one\n2\nthree\nfour\n".into()));
+        assert_eq!((c.from, c.added, c.removed), (4, 2, 1));
+        let chat = |s: &str| {
+            Template::Chat(vec![
+                ChatEntry::Message {
+                    role: "system".into(),
+                    content: s.into(),
+                },
+                ChatEntry::Placeholder {
+                    placeholder: "history".into(),
+                },
+            ])
+        };
+        let c = line_changes(&version(chat("Be brief.")), &chat("Be brief.\nCite."));
+        assert_eq!((c.added, c.removed), (1, 0));
+        let c = line_changes(&version(chat("x")), &chat("x"));
+        assert_eq!((c.added, c.removed), (0, 0));
+    }
+}

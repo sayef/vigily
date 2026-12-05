@@ -20,6 +20,8 @@
 //!   deliveries, and the document webhook channels post.
 //! - [`secrets`]: the encryption key's status, secrets (never their values) and the audit trail
 //!   of configuration changes.
+//! - [`prompts`]: the prompt registry: prompts, their immutable versions, labels and the
+//!   changes to them; the template variable parser.
 //! - [`ingest`]: the batches of operations a client writes runs with, and their reports.
 //! - [`local`]: where an engine on this machine writes down its address and token; with the
 //!   `client` feature, finding or starting it (`local::resolve`).
@@ -39,6 +41,7 @@ pub mod ingest;
 pub mod local;
 pub mod model;
 pub mod notifications;
+pub mod prompts;
 pub mod runs;
 pub mod secrets;
 pub mod traces;
@@ -75,6 +78,8 @@ pub mod code {
     /// Storing a secret value needs an encryption key (`VIGILY_SECRET_KEY`), which this engine
     /// does not have; reference an environment variable (`env:NAME`) instead, or set the key.
     pub const SECRET_KEY_MISSING: &str = "secret_key_missing";
+    /// A push or label move on a prompt imported by a connector, which only its source changes.
+    pub const PROMPT_IMPORTED: &str = "prompt_imported";
 }
 
 /// Every failed `/api/v1` request: `{"error": {"code", "message", "position"?}}`.

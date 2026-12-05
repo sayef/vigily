@@ -16,16 +16,16 @@ unknown token is a 401 `unauthorized`, a token without the route's scope a 403 `
 | Scope | Allows |
 |---|---|
 | open | No token needed |
-| `read` | Reading runs, metrics, datasets, results, schedules, drift, alerts and traces |
-| `ingest` | Writing runs, points, results, features, dataset versions and spans |
+| `read` | Reading runs, metrics, datasets, results, schedules, drift, alerts, traces and prompts |
+| `ingest` | Writing runs, points, results, features, dataset versions, spans, prompt versions and labels |
 | `admin` | Everything, including edits, deletes, schedules, storage administration and tokens |
 
 `admin` includes `read` and `ingest`; `ingest` does not include `read`.
 
 **Errors.** Every error answer is `{"error": {"code", "message", "position"?}}`, where `code` is one
 of `not_found`, `invalid_argument`, `conflict`, `run_deleted`, `unauthorized`, `forbidden`,
-`too_large`, `overloaded`, `internal`, `tag_blocks_purge` or `secret_key_missing`, and `position`
-points into a run query that did not parse.
+`too_large`, `overloaded`, `internal`, `tag_blocks_purge`, `secret_key_missing` or
+`prompt_imported`, and `position` points into a run query that did not parse.
 
 **Bodies.** Write routes take `Content-Type: application/json` (ingest also
 `application/x-ndjson`) and may be gzip-compressed (`Content-Encoding: gzip`), up to 32 MiB after
@@ -126,6 +126,53 @@ sent twice replaces points instead of adding them. A write to a deleted run is a
 | `GET /api/v1/tracing/policy?project=` | read | the payload policy a client applies before sending |
 | `DELETE /api/v1/traces/{id}` | admin | deletes one trace |
 | `POST /api/v1/traces/delete` | admin | `{ids, erase?, force?}` → deletes or erases traces |
+
+## Prompts
+
+A registry of prompts: each name (`support/answer`; slashes form folders) has immutable versions
+numbered from 1, and labels such as `production` that move between them. `latest` always means the
+newest version and cannot be set. The `vigily prompts` commands use these routes.
+
+| Method and path | Scope | Answer |
+|---|---|---|
+| `GET /api/v1/prompts?folder=&tag=&source=&q=` | read | `{prompts}`: each `{name, kind, latest_version, labels, tags, source, connector?, created_at, updated_at}`, by name |
+| `POST /api/v1/prompts` | ingest | `{name, template, kind?, model?, params?, config?, commit_message?, labels?, tags?}` → 201 with the new version, or 200 with the newest version when the content is the same (`created: false`) |
+| `GET /api/v1/prompts/{name}?version=&label=` | read | one version; neither parameter means `production` when it is set, else the newest version |
+| `GET /api/v1/prompts/{name}/versions` | read | `{prompt, versions}`: the head and each version's `{version, labels, model?, commit_message?, author?, created_at, content_hash, changes?}`, newest first |
+| `GET /api/v1/prompts/{name}/events` | read | `{name, events}`: each `{at, principal, action, version, label?, previous?}`, newest first |
+| `PUT /api/v1/prompts/{name}/labels/{label}` | ingest | `{version}` → the head with the label moved |
+| `DELETE /api/v1/prompts/{name}/labels/{label}` | ingest | removes a label → the head |
+| `DELETE /api/v1/prompts/{name}` | admin | the prompt, its versions and its events → `{name, versions}` |
+
+A path names the prompt with each `/` written as `%2F` (`/api/v1/prompts/support%2Fanswer`). A name
+is 1 to 200 letters, digits, `.`, `_`, `-` and `/`, with `/` only between folder names; a label is 1
+to 64 letters, digits, `.`, `_` and `-`.
+
+**Templates.** `template` is a string for a `text` prompt, or a list for a `chat` prompt of messages
+`{"role", "content"}` and placeholders `{"placeholder": "history"}`, where the caller inserts a list
+of messages. A prompt's kind is set by its first version and never changes (409 `conflict`).
+Variables are written `{{name}}`, with optional spaces or tabs inside the braces; a name starts
+with a letter or `_` and continues with letters, digits, `_`, `.` or `-`. Each version lists its
+`variables` in order of first appearance.
+
+**Versions.** A version holds `template`, `variables`, `model`, `params` (temperature, max_tokens,
+top_p, stop, seed, response_format, tools, ...), `config` (the rest of the provider configuration,
+kept as it is), `commit_message`, `author` (the principal that pushed it), `created_at`,
+`content_hash` and `changes` (`{from, added, removed}`: template lines against the previous
+version). `content_hash` is BLAKE3 over the template, model, params and config with object keys
+sorted and text in Unicode NFC; labels and tags are not part of it. A push whose hash equals the
+newest version's makes no version, so pushes can be retried; its `labels` still move to that
+version and its `tags`, when given, replace the prompt's. Pushing an older text again makes a new
+version.
+
+**Events and the audit trail.** `action` is `created`, `labelled` (with `previous`, the version the
+label pointed at before, when it moved), `unlabelled`, or `deleted` (a version removed at an
+import's source). New versions, label moves and deletions are also written to the
+[audit trail](#secrets-and-the-audit-trail) as `prompt.created`, `prompt.labelled`, `prompt.unlabelled` and
+`prompt.deleted`, with targets such as `support/answer@8` and `support/answer@8 production`.
+
+Prompts with `source: langfuse` are imported by a connector and read-only: pushes and label
+changes answer 409 `prompt_imported`.
 
 ## Notification channels
 

@@ -30,6 +30,12 @@ serde.workspace = true
 serde_json.workspace = true
 # Stable content hashes for dataset items and versions (std's hasher is not stable across builds).
 sha2.workspace = true
+# Prompt content hashes: BLAKE3 (already in the tree through DataFusion and the engine's secrets)
+# over the canonical content, with Unicode text in NFC first (unicode-normalization).
+blake3 = "1"
+unicode-normalization = "0.1"
+# Line diffs between prompt versions (Myers), and later the side-by-side diff and text checks.
+similar = { version = "3", default-features = false, features = ["text"] }
 tokio.workspace = true
 tracing.workspace = true
 

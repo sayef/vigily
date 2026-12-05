@@ -12,7 +12,8 @@
 //! | `POST /api/v1/runs/delete`| Deletes runs that are not running |
 //! | `POST /api/v1/chart`      | One metric for many runs, aligned and downsampled for a chart |
 //!
-//! Evaluations are served by [`evals_api`], traces by [`traces_api`]. Errors answer
+//! Evaluations are served by [`evals_api`], traces by [`traces_api`], the prompt registry by
+//! [`prompts_api`]. Errors answer
 //! `{"error": {"code", "message", "position"?}}` ([`vigily_api::ErrorBody`]).
 //!
 //! Every route is also served at its old path under `/api/` (without `v1`), with a `Deprecation`
@@ -31,6 +32,7 @@ pub mod delivery;
 pub mod engine;
 pub mod evals_api;
 pub mod monitor;
+pub mod prompts_api;
 pub mod render;
 pub mod rules;
 pub mod runs_api;
@@ -110,6 +112,8 @@ pub struct AppState {
     pub public_url: Option<String>,
     /// Serialises routing-rule saves (read, version check, write).
     pub(crate) rules_lock: tokio::sync::Mutex<()>,
+    /// Serialises changes to the prompt registry (read the head, write versions and the head).
+    pub(crate) prompts_lock: tokio::sync::Mutex<()>,
     /// The engine's address once it listens (`http://127.0.0.1:7600`), for scheduled commands.
     pub url: parking_lot::RwLock<Option<String>>,
     /// Wakes the background catalog refresh early (after a write).
@@ -184,6 +188,7 @@ impl AppState {
             secrets: secrets::Secrets::new(opts.secrets),
             notifier: delivery::Notifier::new(opts.delivery),
             rules_lock: tokio::sync::Mutex::new(()),
+            prompts_lock: tokio::sync::Mutex::new(()),
             public_url: opts.public_url.map(|u| u.trim_end_matches('/').to_string()),
             url: parking_lot::RwLock::new(None),
             refresh_now: tokio::sync::Notify::new(),
@@ -315,6 +320,7 @@ impl From<CoreError> for ApiError {
         match e {
             CoreError::NotFound(m) => ApiError::new(StatusCode::NOT_FOUND, m),
             CoreError::InvalidArgument(m) => ApiError::new(StatusCode::BAD_REQUEST, m),
+            CoreError::Conflict(m) => ApiError::new(StatusCode::CONFLICT, m),
             other => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, other.to_string()),
         }
     }
@@ -373,6 +379,7 @@ fn v1_only(state: &Arc<AppState>) -> Scoped {
         .merge(channels::routes())
         .merge(rules::routes())
         .merge(audit::routes())
+        .merge(prompts_api::routes())
 }
 
 /// The route groups this engine serves (`GET /api/v1/info`).
@@ -393,6 +400,7 @@ pub const CAPABILITIES: &[&str] = &[
     "secrets",
     "audit",
     "notifications",
+    "prompts",
 ];
 
 async fn info(State(s): State<Arc<AppState>>) -> Json<Info> {

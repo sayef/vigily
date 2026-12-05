@@ -52,6 +52,23 @@ All notable changes to vigily are documented here. The format follows
   Pratt's zero handling for the signed-rank test, rank-biserial correlations, the normal quantile
   and minimum detectable effects, token Levenshtein distance, the Wasserstein distance and a
   tabular CUSUM.
+- A prompt registry. Each prompt name (`support/answer`; slashes form folders) is a `text` or
+  `chat` prompt with immutable versions numbered from 1, and labels such as `production` that move
+  between them; `latest` always means the newest version. A version keeps its template (a string,
+  or messages and `{"placeholder": ...}` entries), its `{{variables}}`, model, params, the rest of
+  the provider configuration, commit message, author, a BLAKE3 content hash (over Unicode NFC
+  text) and the template lines it added and removed against the version before it. Pushing
+  content equal to the newest version makes no new version, so pushes can be retried.
+- Routes under `/api/v1/prompts`: list (`?folder=&tag=&source=&q=`), push (`ingest`; 201 for a new
+  version, 200 with `created: false` otherwise), one version by number or label, the version
+  list, the label history, moving and removing labels (`ingest`) and deleting a prompt (`admin`).
+  New versions, label moves and deletions are written to the audit trail (`prompt.created`,
+  `prompt.labelled`, `prompt.unlabelled`, `prompt.deleted`). `GET /api/v1/info` lists the
+  `prompts` capability; the error code `prompt_imported` is reserved for prompts a connector
+  imports. The typed client has a method for each route.
+- `vigily prompts list|show|push|label|history`: push a version from a TOML or JSON file, show a
+  version by number or label, move a label, and read the versions with their line changes and
+  the label moves.
 
 ## [0.1.0-beta.2](https://github.com/sayef/vigily/releases/tag/v0.1.0-beta.2) - 2026-11-20
 

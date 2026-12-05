@@ -17,6 +17,7 @@ vigily token rotate       replace the local engine's token
 vigily channels           list, add, edit, remove or test notification channels
 vigily rules              list, show or set the alert routing rules
 vigily secrets status     the encryption key and the state of every secret
+vigily prompts            list, push, show, label prompt versions; their history
 ```
 
 `vigily` is a client: every command but `up` talks to the engine that serves the repository over
@@ -223,6 +224,50 @@ Prints where the encryption key comes from (`VIGILY_SECRET_KEY`, a key the local
 or none, with how to set one), whether a previous key is set for rotation, and each channel
 secret's state, who changed it and when. Values are never printed; undecryptable ones are flagged
 ([The encryption key](notifications.md#the-encryption-key)).
+
+## vigily prompts
+
+```bash
+vigily prompts list [--folder support] [--tag TAG]
+vigily prompts push support/answer --file answer.toml [--label staging] [-m "Shorter answers"]
+vigily prompts show support/answer [--version 3 | --label staging]
+vigily prompts label support/answer 3 production
+vigily prompts history support/answer
+```
+
+The prompt registry ([Prompts](http-api.md#prompts) describes the model). `push` reads a version
+from a `.toml` or `.json` file with `template` and, optionally, `model`, `params`, `config`,
+`commit_message` and `tags`; `-m` replaces the file's commit message, and `--label` (repeat it)
+points labels at the pushed version. A text prompt's template is a string; a chat prompt's is a
+list of messages and placeholders:
+
+```toml
+model = "example-model"
+commit_message = "Shorter answers"
+tags = ["support"]
+
+[params]
+temperature = 0.2
+
+[[template]]
+role = "system"
+content = "You answer questions about {{product}}. Keep answers under 80 words."
+
+[[template]]
+placeholder = "history"
+
+[[template]]
+role = "user"
+content = "{{question}}"
+```
+
+When the file's content equals the newest version, `push` says so and makes no version; labels
+still move to it. `show` prints the version labelled `production` (else the newest), with its
+model, parameters, variables, author and template; `--label latest` is the newest version.
+`label` moves a label and says where it pointed before. `history` lists the versions newest first
+with their labels and the template lines each added and removed, then the label moves. Pushing and
+labelling need a token with `ingest`; reading needs `read`. A push may start the repository's
+engine, like `vigily schedules`; the other commands need an existing repository.
 
 ## vigily optimize
 

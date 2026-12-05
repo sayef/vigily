@@ -1,0 +1,33 @@
+{
+  "name": "support/answer",
+  "events": [
+    {
+      "at": 1796400000000001,
+      "principal": "admin",
+      "action": "labelled",
+      "version": 2,
+      "label": "production",
+      "previous": 1
+    },
+    {
+      "at": 1796400000000000,
+      "principal": "token:ci",
+      "action": "labelled",
+      "version": 2,
+      "label": "staging"
+    },
+    {
+      "at": 1796400000000000,
+      "principal": "token:ci",
+      "action": "created",
+      "version": 2
+    },
+    {
+      "at": 1795000000000000,
+      "principal": "local",
+      "action": "unlabelled",
+      "version": 1,
+      "label": "canary"
+    }
+  ]
+}

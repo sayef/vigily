@@ -11,6 +11,8 @@ pub enum Error {
     NotFound(String),
     /// An argument was invalid: a malformed query, a context that is not an object.
     InvalidArgument(String),
+    /// The request contradicts what is stored (a prompt's kind cannot change, for example).
+    Conflict(String),
     /// The storage layer failed.
     Storage(String),
     /// The repository cannot be opened by this build: one written by an earlier vigily in a
@@ -23,6 +25,7 @@ impl fmt::Display for Error {
         match self {
             Error::NotFound(m) => write!(f, "not found: {m}"),
             Error::InvalidArgument(m) => write!(f, "invalid argument: {m}"),
+            Error::Conflict(m) => write!(f, "conflict: {m}"),
             Error::Storage(m) => write!(f, "storage error: {m}"),
             Error::Unsupported(m) => write!(f, "not supported: {m}"),
         }
