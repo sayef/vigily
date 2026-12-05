@@ -151,6 +151,7 @@ enabled = true
 keep_runs = 200                          # newest runs kept for this schedule
 keep_days = 90                           # and none older than this
 keep_output = 50                         # captured output kept for the newest runs
+prompt = "support/answer"                # optional: also started once per new version of the prompt
 
 [alerts]
 webhook = "https://hooks.example.com/vigily"   # deprecated: a read-only webhook channel
@@ -162,6 +163,7 @@ allow_private_networks = false           # server mode: allow webhooks to intern
 alpha = 0.01                             # each score's own p-value must be below this
 min_effect = 0.02                        # smallest drop that counts, unless the evaluator declares one
 q = 0.10                                 # false discovery rate across a run's scores and features
+segment_by = ["language"]                # item metadata keys every score is also compared by
 
 [tracing]                                # see the LLM tracing guide
 payloads = "truncated"                   # "full", "truncated" (default) or "metadata"

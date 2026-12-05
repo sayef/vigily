@@ -81,6 +81,24 @@ ev.exact_match().configure(gate=True)
 The settings are recorded with each eval run; a suite uses those of its newest run. The Drift page
 shows where each score's direction came from.
 
+### Segments
+
+A regression in one part of the data can vanish in the average: German answers drop 8 points while
+English ones hold, and the score falls by 4. With `segment_by`, each score is also compared within
+each value of an item metadata key:
+
+```python
+evaluate(ds, target, evaluators, segment_by=["language"])   # or [drift] segment_by in vigily.toml
+```
+
+Each segment with at least 20 matched items is compared like the whole run, on its own items. The
+p-values of every segment and score of the run are corrected together by Benjamini–Hochberg at `q`,
+and a segment drifts by the same rule as a score. A drifted segment makes its score drift: the
+verdict lists every compared segment under `segments` (`{key, value, score, n, current_mean,
+baseline_mean, delta, test, p_adjusted, effect_size, worse, drifted}`), and the alert names the
+segment ("For language=de, exact_match is 0.770 against 0.850 on 200 items"). Values come from the
+items' metadata in the dataset version that was scored; numbers and booleans count as their text.
+
 ## Data drift
 
 `evaluate(features=...)` samples up to 5 000 values per feature and run. Each feature is compared with

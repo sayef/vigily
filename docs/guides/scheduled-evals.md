@@ -57,6 +57,26 @@ exit codes, durations, the last 64 KiB of stdout and stderr, and the eval runs e
   starts again.
 - **Retention.** `keep_runs`, `keep_days` and `keep_output` bound what each schedule keeps.
 
+## Schedules that evaluate a prompt
+
+A schedule can name the prompt it evaluates with `prompt = "support/answer"` (or be listed in the
+prompt's `schedules` in `PUT /api/v1/prompts/settings`). When a version of that prompt is created,
+or a watched label such as `production` moves to one, the engine starts the schedule once for that
+version, with `VIGILY_PROMPT=support/answer@8` in its environment, as well as on its cron schedule.
+The script evaluates the version it names:
+
+```python
+import vigily
+from vigily import Dataset, evaluate
+
+p = vigily.prompts.from_env("support/answer")  # VIGILY_PROMPT, else production
+evaluate(Dataset("support-questions"), make_target(p), evaluators, prompt=p, segment_by=["language"])
+```
+
+While the run goes, the version's static prompt alert waits; if the evaluation gives a behavioural
+verdict first, the static alert is dropped, since the verdict says more. A run that ends without
+one lets the static alert go out ([Prompt drift](http-api.md#prompt-drift)).
+
 ## Security model
 
 Scheduled commands are code execution on the server, so vigily keeps the rules short:

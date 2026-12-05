@@ -253,6 +253,41 @@ prompt's history moved its text, to set the thresholds from.
 lines}`, removed messages where they were; each line is `{tag: equal|delete|insert, old?, new?,
 spans}`, and a span `{text, changed?}` marks the words that differ.
 
+**Behaviour.** When a prompt suite evaluated both versions, the verdict adds one `behaviour` check
+per suite, and `behaviour` is `regressed`, `improved`, `no_change` or `insufficient`:
+
+```json
+{"check": "behaviour", "verdict": "regressed", "suite": "7f98ac1ac9b8", "experiment": "prompt-demo",
+ "dataset": "prompt-demo-questions", "from_runs": ["01a2..."], "to_run": "01a2...",
+ "scores": [{"score": "exact_match", "verdict": "regressed", "from": 0.8375, "to": 0.7975,
+   "delta": -0.04, "n": 400, "higher_is_better": true, "test": "mcnemar mid-p", "p": 7.6e-06,
+   "p_adjusted": 7.6e-06, "rank_biserial": -1.0, "mde": 0.0275, "min_effect": 0.03,
+   "regressions": 16, "fixed": 0}],
+ "segments": [{"key": "language", "value": "de", "score": "exact_match", "verdict": "regressed",
+   "n": 200, "from": 0.85, "to": 0.77, "delta": -0.08, "p": 7.6e-06, "p_adjusted": 1.5e-05,
+   "rank_biserial": -1.0}]}
+```
+
+The newest finished run of `to` is compared with the newest `window` (7) finished runs of `from`,
+item by item: each item's score against its mean over those runs. Pass/fail scores use McNemar's
+mid-p, other scores the Wilcoxon signed-rank test with Pratt's zero handling (Mann–Whitney U below
+10 matched items), one-sided in the direction the score moved; p-values are corrected by
+Benjamini–Hochberg at `[drift] q` (0.10) across the comparison's scores. A score `regressed` when it
+got worse, its adjusted p is below q, |Δ| reaches its minimum effect (`[drift] min_effect` or the
+evaluator's) and the rank-biserial |r| is at least 0.2; `improved` is the mirror image. It is
+`insufficient` when fewer than 6 items changed or when the minimum detectable effect (80 % power at
+α = 0.05, (z₀.₀₂₅ + z₀.₂)·sd/√n) exceeds the minimum effect, and `no_change` otherwise. With the
+runs' `segment_by`, segments of at least 20 items are compared too, corrected across every segment
+and score; `segments` lists those that regressed or improved, and one that regressed makes the suite
+regress. Several suites combine: `regressed` if any regressed, else `improved` if any improved, else
+`no_change` when all say so, else `insufficient`. The summary and the first explanation lines then
+state the evidence ("exact_match fell from 0.838 to 0.797 on 400 matched items (p < 0.0001
+adjusted)") instead of "not evaluated yet".
+
+The engine checks evaluated versions on its drift tick (every 30 seconds): each version against
+the evaluated version before it in the same prompt suite, and the newest against a watched label's
+version. The diff route computes the evidence on demand.
+
 **Alerts.** The pair with the highest level sends one `prompt_drift` alert when that level reaches
 `alert_level` (`moderate`): a warning for moderate, critical for major. Its dedupe key
 `prompt/{name}/{from}->{to}/static` keeps a label moved back and forth from repeating it. The alert
@@ -261,18 +296,31 @@ level, summary, explanation}` with at most three explanation lines; template tex
 an alert. The head's `drift` is the last such verdict `{from, to, pair, level, summary,
 computed_at}`; each version's `drift` is its level against the version before.
 
+A behavioural `regressed` score sends a `prompt_drift` alert with `prompt_drift.behaviour`, critical
+when |Δ| is at least twice the minimum effect, deduplicated as
+`prompt/{name}/{from}->{to}/behaviour/{score}` (`{score}@{key}={value}` for a segment that
+regressed). `improved`, `no_change` and `insufficient` send alerts only when listed in `notify_on`.
+
+**Linked schedules.** The schedules a prompt's settings list (`prompts.{name}.schedules`) and those
+whose configuration names it (`prompt = "..."`) start once per version with
+`VIGILY_PROMPT=name@N` when version N is created or a watched label moves to it. While they run,
+the static alert waits; a behavioural verdict on the version that arrives first drops it, and runs
+that end without one (or a day passing) send it.
+
 **Settings.**
 
 ```json
 {"version": 2,
  "thresholds": {"text_moderate": 0.05, "text_major": 0.25, "temperature": 0.3},
  "watched_labels": ["production"], "alert_level": "moderate", "notify_on": [],
- "cumulative_days": 30,
+ "cumulative_days": 30, "window": 7,
  "prompts": {"support/answer": {"alert_level": "major", "watched_labels": ["production", "staging"],
                                 "thresholds": {"text_moderate": 0.1, "text_major": 0.4, "temperature": 0.3}}}}
 ```
 
-`prompts` overrides `thresholds`, `watched_labels`, `alert_level` and `notify_on` per prompt name.
+`prompts` overrides `thresholds`, `watched_labels`, `alert_level` and `notify_on` per prompt name,
+and lists its linked `schedules` (each must exist in the configuration). `window` (1 to 100) is how
+many runs of the older version form the behavioural baseline.
 `alert_level` is `cosmetic`, `minor`, `moderate` or `major`. The thresholds need `0 < text_moderate <
 text_major <= 1`, and `cumulative_days` 1 to 365. Saving writes `prompts.settings` to the audit trail.
 

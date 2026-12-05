@@ -171,6 +171,12 @@ d = vigily.prompts.diff("support/answer", 7, 8)
 d["level"], d["summary"]  # "major", "support/answer v7 → v8 (production): major change; ..."
 ```
 
+`vigily.prompts.from_env(default)` is the version a linked schedule was started for
+(`VIGILY_PROMPT`, set by the engine), else `default` resolved like `evaluate(prompt=...)`; see
+[schedules that evaluate a prompt](scheduled-evals.md#schedules-that-evaluate-a-prompt).
+`evaluate(..., segment_by=["language"])` asks drift to compare each score per value of that item
+metadata key as well ([segments](drift.md#segments)).
+
 **Linking.** Runs, eval runs and spans record the version they used, and the prompt's links
 (`GET /api/v1/prompts/{name}/links`) count them per version:
 

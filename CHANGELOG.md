@@ -116,6 +116,30 @@ All notable changes to vigily are documented here. The format follows
   older command line. `vigily rules set` still refuses kinds it does not know. The web app's Alerts
   page names prompt changes, shows alerts of kinds it does not know, and the rules editor offers
   `prompt_drift`.
+- Behavioural prompt drift. When a prompt suite evaluated two versions, the newer version's newest
+  run is compared with the older version's newest runs (7 by default), item by item: McNemar's
+  mid-p for pass/fail scores, the Wilcoxon signed-rank test with Pratt's zero handling otherwise,
+  one-sided in the direction of the change and corrected by Benjamini–Hochberg at q = 0.10 across
+  the scores. A score `regressed` (or `improved`) when its adjusted p is below q, the change reaches
+  its minimum effect and the rank-biserial |r| is at least 0.2; it is `insufficient` when fewer than
+  6 items changed or a change of the minimum effect could have gone unseen (80 % power at
+  α = 0.05), else `no_change`. The verdict's `behaviour` check carries every number, and its
+  summary states the evidence. The engine checks newly evaluated versions on its drift tick; the
+  diff route computes the evidence on demand. A regression sends a `prompt_drift` alert per score,
+  critical when the drop is at least twice the minimum effect; `notify_on` adds `improved` and the
+  other verdicts.
+- Linked schedules. A schedule with `prompt = "name"` in `vigily.toml`, or listed in the prompt's
+  settings, starts once per new version (or watched label move) with `VIGILY_PROMPT=name@N`;
+  `vigily.prompts.from_env(...)` reads it. The version's static alert waits for those runs and is
+  dropped when a behavioural verdict arrives first. `GET /api/v1/schedules` reports each
+  schedule's `prompt`; the prompt settings add `window` and per-prompt `schedules`.
+- Segment analysis. `evaluate(..., segment_by=["language"])` or `[drift] segment_by` compares each
+  score also within each value of item metadata keys, in segments of at least 20 matched items,
+  corrected by Benjamini–Hochberg across every segment and score. A segment that drifts makes its
+  score drift and is named in the verdict (`segments`) and the alert, for evaluation suites and
+  prompt suites alike.
+- `examples/prompt_demo.py`: synthetic prompts where one change causes a regression on German items,
+  one causes none, a fix improves, and four minor edits add up to a moderate cumulative change.
 
 ## [0.1.0-beta.2](https://github.com/sayef/vigily/releases/tag/v0.1.0-beta.2) - 2026-11-20
 

@@ -288,6 +288,9 @@ vigily prompts push support/answer --file answer.toml --label staging
 vigily prompts diff support/answer || [ $? -lt 4 ]   # fail the job on a major change only
 ```
 
+When both versions were evaluated in a prompt suite, the table adds a `behaviour` row with each
+score's means and verdict, and the summary states the evidence.
+
 `calibrate` lists the token distance and text level of every step of the prompt's history, the
 quantiles of the distances that changed the text, and the thresholds in force, so they can be set
 from how the team edits (per prompt, in `PUT /api/v1/prompts/settings`).
