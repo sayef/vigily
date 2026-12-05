@@ -8,6 +8,7 @@
 //! | `GET /api/v1/prompts/{name}`                     | read   | One version (`?version=` or `?label=`; `production`, else the newest) |
 //! | `GET /api/v1/prompts/{name}/versions`            | read   | The head and every version, newest first |
 //! | `GET /api/v1/prompts/{name}/events`              | read   | Versions created and labels moved, newest first |
+//! | `GET /api/v1/prompts/{name}/links`               | read   | Runs, prompt suites and trace counts per version (`?version=`) |
 //! | `PUT /api/v1/prompts/{name}/labels/{label}`      | ingest | Points a label at a version (`{version}`) |
 //! | `DELETE /api/v1/prompts/{name}/labels/{label}`   | ingest | Removes a label |
 //! | `DELETE /api/v1/prompts/{name}`                  | admin  | Deletes the prompt, its versions and events |
@@ -28,8 +29,9 @@ use axum::{Extension, Json, Router};
 use serde::de::DeserializeOwned;
 use vigily_api::code;
 use vigily_api::prompts::{
-    NewPromptVersion, Prompt, PromptAction, PromptDeleted, PromptEvent, PromptEvents, PromptQuery,
-    PromptSource, PromptVersion, PromptVersions, Prompts, PromptsQuery, SetLabel,
+    LinksQuery, NewPromptVersion, Prompt, PromptAction, PromptDeleted, PromptEvent, PromptEvents,
+    PromptLinks, PromptQuery, PromptSource, PromptVersion, PromptVersions, Prompts, PromptsQuery,
+    SetLabel,
 };
 use vigily_core::prompts::{self, Change};
 
@@ -46,7 +48,8 @@ pub fn routes() -> Scoped {
                 .route("/prompts", get(list))
                 .route("/prompts/{name}", get(show))
                 .route("/prompts/{name}/versions", get(versions))
-                .route("/prompts/{name}/events", get(events)),
+                .route("/prompts/{name}/events", get(events))
+                .route("/prompts/{name}/links", get(links)),
         )
         .ingest(
             Router::new()
@@ -129,6 +132,23 @@ async fn events(
 ) -> ApiResult<PromptEvents> {
     let events = prompts::events(&*s.records, &name).await?;
     Ok(Json(PromptEvents { name, events }))
+}
+
+async fn links(
+    State(s): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    Query(q): Query<LinksQuery>,
+) -> ApiResult<PromptLinks> {
+    vigily_api::prompts::check_name(&name)
+        .map_err(|m| ApiError::new(StatusCode::BAD_REQUEST, m))?;
+    // A prompt deleted from the registry can still have runs and traces that name it.
+    let traces = crate::traces_api::summaries(&s).await?;
+    Ok(Json(prompts::links(
+        &s.catalog.snapshot(),
+        &traces,
+        &name,
+        q.version,
+    )))
 }
 
 async fn push(

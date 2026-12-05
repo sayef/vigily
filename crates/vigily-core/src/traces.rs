@@ -45,6 +45,8 @@ pub const MAX_ATTRIBUTE_KEY: usize = 128;
 /// The most spans accepted in one ingest request.
 pub const MAX_SPANS_PER_BATCH: usize = 10_000;
 
+use vigily_api::prompts::{PromptRef, MAX_TRACE_PROMPTS};
+
 pub use vigily_api::traces::{
     IngestReport, PayloadMode, Price, ProjectTracing, Span, SpanIn, TraceSummary, TracingConfig,
     Usage,
@@ -165,9 +167,19 @@ fn store_span(
 ) -> Span {
     let mut truncated = BTreeMap::new();
     let mut dropped_attributes = 0u32;
+    // The prompt link: the span's own field, else the attributes that name it (taken out, so they
+    // are not stored twice). It survives every payload mode, like the model.
+    let mut attributes_in = s.attributes;
+    let mut prompt = s.prompt.filter(|p| p.check().is_ok());
+    if let Some((p, keys)) = PromptRef::from_attributes(&attributes_in) {
+        for k in keys {
+            attributes_in.remove(k);
+        }
+        prompt = prompt.or(Some(p));
+    }
     // Attribute count and key limits, in every mode.
     let mut attrs = Map::new();
-    for (k, v) in s.attributes {
+    for (k, v) in attributes_in {
         let ok = attrs.len() < MAX_ATTRIBUTES
             && k.len() <= MAX_ATTRIBUTE_KEY
             && (mode != PayloadMode::Metadata || is_attribute_key(&k));
@@ -266,6 +278,7 @@ fn store_span(
         provisional,
         truncated,
         dropped_attributes,
+        prompt,
     }
 }
 
@@ -420,6 +433,7 @@ pub async fn ingest(
             currency: cfg.currency.clone(),
             mixed_currency: false,
             models: Vec::new(),
+            prompts: Vec::new(),
             payloads: mode,
             chunks: 0,
         });
@@ -469,6 +483,11 @@ pub async fn ingest(
             if let Some(m) = &sp.model {
                 if !sum.models.contains(m) && sum.models.len() < 32 {
                     sum.models.push(m.clone());
+                }
+            }
+            if let Some(p) = &sp.prompt {
+                if !sum.prompts.contains(p) && sum.prompts.len() < MAX_TRACE_PROMPTS {
+                    sum.prompts.push(p.clone());
                 }
             }
         }
@@ -869,6 +888,8 @@ pub fn from_otlp(body: &Value) -> Result<Vec<SpanIn>> {
                     input,
                     output,
                     usage: Some(usage).filter(|u| !u.is_empty()),
+                    // Read from the attributes when the span is stored.
+                    prompt: None,
                 });
             }
         }

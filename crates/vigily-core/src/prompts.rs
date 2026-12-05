@@ -21,21 +21,29 @@
 //! A push whose content hash equals the newest version's makes no version. I compare with the
 //! newest version only, so going back to an older text is a new version (with its own number
 //! and events), which keeps the history in the order things happened.
+//!
+//! [`links`] reads what used a prompt from the runs and traces themselves: runs whose
+//! `__prompt__` parameter names a version, the **prompt suites** of the eval runs among them
+//! (experiment, dataset and prompt name, whatever the target reference), and traces whose summary
+//! lists the version. Nothing is stored for links, so they need no upkeep when runs are deleted.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 use unicode_normalization::UnicodeNormalization;
 use vigily_api::prompts::{
-    check_label, check_name, ChatEntry, LineChanges, NewPromptVersion, Prompt, PromptAction,
-    PromptEvent, PromptQuery, PromptSource, PromptVersion, PromptVersionSummary, PromptVersions,
-    PromptsQuery, Template, DEFAULT_LABEL,
+    check_label, check_name, ChatEntry, LineChanges, LinkedRun, NewPromptVersion, Prompt,
+    PromptAction, PromptEvent, PromptLink, PromptLinks, PromptQuery, PromptSource, PromptSuite,
+    PromptSuiteRun, PromptVersion, PromptVersionSummary, PromptVersions, PromptsQuery, Template,
+    VersionLinks, DEFAULT_LABEL, PROMPT_PARAM,
 };
 
+use crate::catalog::{RunEntry, Snapshot};
 use crate::error::{Error, Result};
 use crate::evals::canonical_json;
 use crate::records::RecordStore;
 use crate::store::now_micros;
+use crate::traces::TraceSummary;
 
 /// UTC microseconds that never repeat in this process, so two changes in the same microsecond
 /// still get distinct, ordered event keys.
@@ -590,6 +598,139 @@ pub async fn delete(rs: &dyn RecordStore, name: &str) -> Result<u32> {
     Ok(p.latest_version)
 }
 
+// ---------------------------------------------------------------------------------------------
+// Links: runs, prompt suites and traces that used a prompt's versions
+
+/// The prompt version a run used: its `__prompt__` parameter, when it names a valid version.
+pub fn prompt_link(e: &RunEntry) -> Option<PromptLink> {
+    let v = e.params.get(PROMPT_PARAM)?;
+    serde_json::from_value::<PromptLink>(v.clone())
+        .ok()
+        .filter(|l| check_name(&l.name).is_ok() && l.version >= 1)
+}
+
+/// The key of a prompt suite: experiment, dataset and prompt name.
+pub fn prompt_suite_key(experiment: Option<&str>, dataset: Option<&str>, prompt: &str) -> String {
+    let s = format!(
+        "prompt-suite\u{0}{}\u{0}{}\u{0}{prompt}",
+        experiment.unwrap_or(""),
+        dataset.unwrap_or("")
+    );
+    crate::evals::hash_hex(s.as_bytes())[..12].to_string()
+}
+
+/// What links to the versions of prompt `name` (or to `version` only): runs whose `__prompt__`
+/// names it, the prompt suites of its eval runs, and the traces whose spans used it. Archived
+/// runs are left out, as they are from suites.
+pub fn links(
+    snap: &Snapshot,
+    traces: &[TraceSummary],
+    name: &str,
+    version: Option<u32>,
+) -> PromptLinks {
+    let wanted = |v: u32| version.is_none_or(|w| w == v);
+    let mut counts: BTreeMap<u32, VersionLinks> = BTreeMap::new();
+    let bump = |m: &mut BTreeMap<u32, VersionLinks>, v: u32, f: fn(&mut VersionLinks)| {
+        f(m.entry(v).or_insert(VersionLinks {
+            version: v,
+            eval_runs: 0,
+            runs: 0,
+            traces: 0,
+        }))
+    };
+    let mut runs = Vec::new();
+    let mut suites: BTreeMap<String, PromptSuite> = BTreeMap::new();
+    for e in &snap.runs {
+        if e.run.archived {
+            continue;
+        }
+        let Some(link) = prompt_link(e) else {
+            continue;
+        };
+        if link.name != name || !wanted(link.version) {
+            continue;
+        }
+        runs.push(LinkedRun {
+            run_id: e.run.id.clone(),
+            name: e.run.display_name(),
+            kind: e.kind().to_string(),
+            experiment: e.run.experiment.clone(),
+            created_at: e.run.created_at,
+            status: e.run.status,
+            version: link.version,
+        });
+        if e.kind() != "eval" {
+            bump(&mut counts, link.version, |c| c.runs += 1);
+            continue;
+        }
+        bump(&mut counts, link.version, |c| c.eval_runs += 1);
+        let dataset = e
+            .params
+            .get(crate::drift::EVAL_META)
+            .and_then(|m| m.get("dataset"));
+        let dataset_name = dataset.and_then(|d| d.get("name")).and_then(Value::as_str);
+        let key = prompt_suite_key(e.run.experiment.as_deref(), dataset_name, name);
+        let s = suites.entry(key.clone()).or_insert_with(|| PromptSuite {
+            key,
+            experiment: e.run.experiment.clone(),
+            dataset: dataset_name.map(str::to_string),
+            prompt: name.to_string(),
+            versions: Vec::new(),
+            scores: Vec::new(),
+            runs: Vec::new(),
+        });
+        let scores: BTreeMap<String, f64> = e
+            .series
+            .iter()
+            .filter_map(|x| {
+                let score = x.series.name.strip_prefix(crate::drift::SCORE_PREFIX)?;
+                Some((score.to_string(), x.summary.last?))
+            })
+            .collect();
+        for k in scores.keys() {
+            if !s.scores.contains(k) {
+                s.scores.push(k.clone());
+            }
+        }
+        if !s.versions.contains(&link.version) {
+            s.versions.push(link.version);
+        }
+        s.runs.push(PromptSuiteRun {
+            run_id: e.run.id.clone(),
+            name: e.run.display_name(),
+            created_at: e.run.created_at,
+            status: e.run.status,
+            version: link.version,
+            dataset_version: dataset
+                .and_then(|d| d.get("version"))
+                .and_then(Value::as_u64),
+            scores,
+        });
+    }
+    for t in traces {
+        let mut seen = BTreeSet::new();
+        for p in &t.prompts {
+            if p.name == name && wanted(p.version) && seen.insert(p.version) {
+                bump(&mut counts, p.version, |c| c.traces += 1);
+            }
+        }
+    }
+    let mut suites: Vec<PromptSuite> = suites.into_values().collect();
+    for s in &mut suites {
+        s.runs.sort_by_key(|r| r.created_at);
+        s.versions.sort_unstable();
+        s.scores.sort();
+    }
+    suites.sort_by_key(|s| std::cmp::Reverse(s.runs.last().map_or(0, |r| r.created_at)));
+    runs.sort_by_key(|r| std::cmp::Reverse(r.created_at));
+    PromptLinks {
+        name: name.to_string(),
+        versions: counts.into_values().rev().collect(),
+        suites,
+        runs,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -951,5 +1092,148 @@ mod diffs {
         assert_eq!((c.added, c.removed), (1, 0));
         let c = line_changes(&version(chat("x")), &chat("x"));
         assert_eq!((c.added, c.removed), (0, 0));
+    }
+}
+
+#[cfg(test)]
+mod trace_links {
+    use serde_json::json;
+    use vigily_api::prompts::PromptRef;
+    use vigily_api::traces::{PayloadMode, SpanIn, TracingConfig};
+
+    use crate::records::MemoryRecords;
+    use crate::traces;
+
+    fn span(trace: &str, id: &str, attributes: serde_json::Value) -> SpanIn {
+        SpanIn {
+            trace_id: trace.into(),
+            span_id: id.into(),
+            name: format!("span {id}"),
+            kind: Some("llm".into()),
+            start_time: 1,
+            end_time: Some(2),
+            attributes: attributes.as_object().unwrap().clone(),
+            ..Default::default()
+        }
+    }
+
+    fn no_runs(_: &str) -> Option<String> {
+        None
+    }
+
+    fn r(name: &str, version: u32) -> PromptRef {
+        PromptRef {
+            name: name.into(),
+            version,
+        }
+    }
+
+    /// vigily's and Langfuse's attribute names both link a span, the span's own field wins, the
+    /// link survives metadata mode, and the summary keeps distinct versions in order.
+    #[tokio::test]
+    async fn spans_link_to_prompt_versions_by_either_attribute_family() {
+        let rs = MemoryRecords::new();
+        let cfg = TracingConfig {
+            payloads: PayloadMode::Metadata,
+            ..Default::default()
+        };
+        let mut own = span(
+            "t1",
+            "a",
+            json!({"vigily.prompt.name": "ignored", "vigily.prompt.version": 9}),
+        );
+        own.prompt = Some(r("support/answer", 3));
+        let spans = vec![
+            span(
+                "t1",
+                "b",
+                json!({"vigily.prompt.name": "support/answer", "vigily.prompt.version": 2, "retries": 1}),
+            ),
+            span(
+                "t1",
+                "c",
+                json!({"langfuse.observation.prompt.name": "support/answer", "langfuse.observation.prompt.version": "1"}),
+            ),
+            span(
+                "t1",
+                "d",
+                json!({"langfuse.prompt.name": "summarise", "langfuse.prompt.version": 4}),
+            ),
+            span(
+                "t1",
+                "e",
+                json!({"vigily.prompt.name": "support/answer", "vigily.prompt.version": 2}),
+            ),
+            own,
+            // Not a link: a version below 1, an invalid name, a name without a version.
+            span(
+                "t1",
+                "f",
+                json!({"vigily.prompt.name": "support/answer", "vigily.prompt.version": 0}),
+            ),
+            span(
+                "t1",
+                "g",
+                json!({"vigily.prompt.name": "a b", "vigily.prompt.version": 1}),
+            ),
+            span("t1", "h", json!({"langfuse.prompt.name": "x"})),
+        ];
+        traces::ingest(&rs, &cfg, spans, &no_runs).await.unwrap();
+        let (sum, stored) = traces::get(&rs, "t1").await.unwrap().unwrap();
+        let by_id = |id: &str| stored.iter().find(|s| s.span_id == id).unwrap();
+        assert_eq!(by_id("b").prompt, Some(r("support/answer", 2)));
+        // The attributes that named it are not stored twice; others follow the payload mode.
+        assert_eq!(
+            by_id("b").attributes,
+            json!({"retries": 1}).as_object().unwrap().clone()
+        );
+        assert_eq!(by_id("c").prompt, Some(r("support/answer", 1)));
+        assert_eq!(by_id("d").prompt, Some(r("summarise", 4)));
+        assert_eq!(by_id("a").prompt, Some(r("support/answer", 3)));
+        for id in ["f", "g", "h"] {
+            assert_eq!(by_id(id).prompt, None, "{id}");
+        }
+        assert_eq!(
+            sum.prompts,
+            [
+                r("support/answer", 2),
+                r("support/answer", 1),
+                r("summarise", 4),
+                r("support/answer", 3)
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn otlp_spans_with_langfuse_attributes_link_and_summaries_keep_eight() {
+        let body = json!({"resourceSpans": [{"scopeSpans": [{"spans": [{
+        "traceId": "0af7651916cd43dd8448eb211c80319c", "spanId": "b7ad6b7169203331",
+        "name": "generation", "startTimeUnixNano": "1700000000000000000",
+        "endTimeUnixNano": "1700000001000000000",
+        "attributes": [
+            {"key": "langfuse.observation.prompt.name", "value": {"stringValue": "team/qa"}},
+            {"key": "langfuse.observation.prompt.version", "value": {"intValue": "5"}}
+        ]}]}]}]});
+        let spans = traces::from_otlp(&body).unwrap();
+        let rs = MemoryRecords::new();
+        let cfg = TracingConfig::default();
+        traces::ingest(&rs, &cfg, spans, &no_runs).await.unwrap();
+        let (sum, _) = traces::get(&rs, "0af7651916cd43dd8448eb211c80319c")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(sum.prompts, [r("team/qa", 5)]);
+
+        let many: Vec<SpanIn> = (1..=12)
+            .map(|v| {
+                let mut s = span("t2", &format!("s{v}"), json!({}));
+                s.prompt = Some(r("p", v));
+                s
+            })
+            .collect();
+        traces::ingest(&rs, &cfg, many, &no_runs).await.unwrap();
+        let (sum, _) = traces::get(&rs, "t2").await.unwrap().unwrap();
+        assert_eq!(sum.prompts.len(), vigily_api::prompts::MAX_TRACE_PROMPTS);
+        assert_eq!(sum.prompts[0], r("p", 1));
     }
 }

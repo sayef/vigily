@@ -24,6 +24,12 @@
         "example-embed",
         "example-small"
       ],
+      "prompts": [
+        {
+          "name": "support/answer",
+          "version": 7
+        }
+      ],
       "payloads": "truncated",
       "chunks": 1,
       "run_name": "assistant-traces",
