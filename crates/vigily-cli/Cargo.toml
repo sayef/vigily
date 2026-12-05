@@ -39,3 +39,5 @@ vigily-server.workspace = true
 vigily-core.workspace = true
 tempfile.workspace = true
 async-trait.workspace = true
+# A small Langfuse mock for `vigily connectors` (already in the tree through vigily-server).
+axum.workspace = true

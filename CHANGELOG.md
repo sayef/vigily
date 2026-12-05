@@ -84,6 +84,33 @@ All notable changes to vigily are documented here. The format follows
   target reference, so successive prompt versions stay comparable. `GET
   /api/v1/prompts/{name}/links?version=` answers the linked runs, the prompt suites and the
   number of eval runs, other runs and traces per version.
+- Langfuse connectors. A connector imports every prompt of a Langfuse project (Langfuse Cloud's EU
+  region by default, other regions or a self-hosted address) as read-only prompts named
+  `langfuse/<connector>/<name>`: each version with its Langfuse number, template (and, with
+  `resolve`, the resolved template too), model, parameters and commit message; the labels that
+  point at them (moves and removals are recorded as label events by `langfuse:<connector>`); and
+  the prompt's tags. The engine polls each enabled connector (every 300 s by default; incremental
+  since the last sync, in full once a day), retries with back-off and honours `Retry-After`, and
+  never stores a version twice. Versions deleted at the source are kept and marked
+  `upstream_deleted`. What cannot be imported cleanly goes to a conflict log.
+- Routes under `/api/v1/connectors`: list, add, show, change and remove connectors (`admin` to
+  change), their status and log (`read`), and `POST .../sync` (`admin`). The secret key and the
+  optional webhook secret are write-only secrets like channel secrets. `GET /api/v1/info` lists the
+  `connectors` capability, and the typed client has a method for each route.
+- `POST /api/v1/connectors/{id}/webhook` takes Langfuse prompt-version webhooks without a token:
+  the `x-langfuse-signature` HMAC-SHA256 is checked in constant time against the connector's
+  webhook secret, timestamps more than five minutes off and repeated event ids are refused, and a
+  verified event syncs that prompt within seconds. The new error code `bad_signature` answers a
+  missing or wrong signature.
+- The `connector_failed` alert kind: after three failed syncs in a row a connector is `failing`
+  and raises one critical alert per run of failures, routed by the routing rules like any alert.
+  Clients read alert kinds they do not know as unknown instead of failing; routing rules and
+  `vigily rules set` still refuse them.
+- `vigily connectors list|add|edit|show|sync|status|remove`. Secret values come from a prompt
+  without echo or from standard input with `--stdin`, never from arguments.
+- Imported prompt versions answer `resolved` and `upstream_deleted`, and prompt heads
+  `upstream_deleted`; version deletions at the source are written to the audit trail as
+  `prompt.upstream_deleted`.
 
 ### Deprecated
 

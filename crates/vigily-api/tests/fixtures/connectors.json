@@ -1,0 +1,122 @@
+{
+  "connectors": [
+    {
+      "id": "3f9c2a7b1d4e6f80",
+      "name": "team",
+      "kind": "langfuse",
+      "enabled": true,
+      "settings": {
+        "host": "https://cloud.langfuse.com",
+        "public_key": "pk-lf-00000000-example",
+        "interval": 300,
+        "resolve": true,
+        "prompts": [
+          "support/*"
+        ]
+      },
+      "secrets": {
+        "secret_key": {
+          "source": "stored",
+          "hint": "…wxyz",
+          "changed_by": "admin",
+          "changed_at": 1796500000000000
+        },
+        "webhook_secret": {
+          "source": "env:LANGFUSE_WEBHOOK_SECRET"
+        }
+      },
+      "folder": "langfuse/team",
+      "webhook_path": "/api/v1/connectors/3f9c2a7b1d4e6f80/webhook",
+      "status": {
+        "state": "ok",
+        "last_sync": {
+          "trigger": "poll",
+          "full": false,
+          "started_at": 1796500300000000,
+          "finished_at": 1796500300450000,
+          "ok": true,
+          "counts": {
+            "prompts": 2,
+            "versions": 1,
+            "labels": 1,
+            "deleted": 0,
+            "conflicts": 0
+          },
+          "requests": 5
+        },
+        "last_success_at": 1796500300000000,
+        "failures": 0,
+        "prompts": 12,
+        "totals": {
+          "prompts": 12,
+          "versions": 41,
+          "labels": 9,
+          "deleted": 1,
+          "conflicts": 1
+        },
+        "next_sync_at": 1796500600450000
+      },
+      "created_at": 1796500000000000,
+      "updated_at": 1796500000000000,
+      "changed_by": "admin"
+    },
+    {
+      "id": "8e1d0c5a9b7f2e34",
+      "name": "self-hosted",
+      "kind": "langfuse",
+      "enabled": true,
+      "settings": {
+        "host": "https://langfuse.example.com",
+        "public_key": "pk-lf-11111111-example",
+        "interval": 600,
+        "resolve": false
+      },
+      "secrets": {
+        "secret_key": {
+          "source": "stored",
+          "hint": "…abcd",
+          "changed_by": "token:ops",
+          "changed_at": 1796500000000000
+        },
+        "webhook_secret": {
+          "source": "none"
+        }
+      },
+      "folder": "langfuse/self-hosted",
+      "webhook_path": "/api/v1/connectors/8e1d0c5a9b7f2e34/webhook",
+      "status": {
+        "state": "failing",
+        "last_sync": {
+          "trigger": "poll",
+          "full": true,
+          "started_at": 1796500300000000,
+          "finished_at": 1796500330000000,
+          "ok": false,
+          "counts": {
+            "prompts": 0,
+            "versions": 0,
+            "labels": 0,
+            "deleted": 0,
+            "conflicts": 0
+          },
+          "requests": 3,
+          "error": "https://langfuse.example.com: no answer within 30 s (after 3 attempts)"
+        },
+        "last_error": "https://langfuse.example.com: no answer within 30 s (after 3 attempts)",
+        "failures": 3,
+        "prompts": 0,
+        "totals": {
+          "prompts": 0,
+          "versions": 0,
+          "labels": 0,
+          "deleted": 0,
+          "conflicts": 0
+        },
+        "next_sync_at": 1796500930000000
+      },
+      "created_at": 1796500000000000,
+      "updated_at": 1796500000000000,
+      "changed_by": "token:ops"
+    }
+  ]
+}
