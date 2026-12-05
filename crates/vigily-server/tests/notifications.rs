@@ -207,6 +207,7 @@ fn alert(dedupe: &str) -> Alert {
         deliveries: None,
         experiment: None,
         suite_name: None,
+        consecutive: None,
     }
 }
 

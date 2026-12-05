@@ -1,9 +1,11 @@
 //! Drift monitoring and alerts.
 //!
 //! Every 30 seconds the server takes the newest finished run of each evaluation suite and checks it
-//! against the suite's baseline: behaviour drift per score, data drift per logged feature. A
-//! detected drift raises an alert once (alerts are de-duplicated by suite, run and score or
-//! feature). Failed schedules raise alerts too (see [`crate::scheduler`]).
+//! against the suite's baseline: behaviour drift per score, data drift per logged feature (see
+//! [`vigily_core::drift`]). A detected drift raises an alert once (alerts are de-duplicated by
+//! suite, run and score or feature), carrying how many runs in a row drifted on the same score or
+//! feature, so routing rules can wait for a drift to persist. Failed schedules raise alerts too
+//! (see [`crate::scheduler`]).
 //!
 //! Each new alert is routed to notification channels by the routing rules ([`crate::rules`]) and
 //! delivered by [`crate::delivery`]. A configured `alerts.webhook` is one of those channels.
@@ -67,6 +69,7 @@ pub async fn check(state: &AppState, checked: &Checked) -> vigily_core::Result<u
     let cfg = DriftConfig {
         alpha: state.config.drift.alpha,
         min_effect: state.config.drift.min_effect,
+        q: state.config.drift.q,
     };
     let mut raised = 0;
     for suite in drift::suites(&snap) {
@@ -111,28 +114,45 @@ async fn check_suite(
     let mut raised = 0;
     let baseline = evals::baseline(&*state.records, &suite.key).await?;
     let label = suite_label(suite);
-    for score in &suite.scores {
-        let Some(d) =
-            drift::behaviour_drift(&*state.records, suite, &run.run_id, score, &baseline, cfg)
-                .await?
-        else {
-            continue;
-        };
-        if !d.drifted {
-            continue;
-        }
-        let test = d.test.map_or_else(String::new, |t| {
-            format!(", {} test p = {:.2e}", t.name, t.p)
+    let behaviour = drift::behaviour_suite(&*state.records, suite, &baseline, cfg).await?;
+    let verdicts = behaviour
+        .iter()
+        .find(|(r, _)| *r == run.run_id)
+        .map(|(_, v)| {
+            v.values()
+                .filter(|d| d.drifted)
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    for d in verdicts {
+        let score = &d.score;
+        let streak = drift::behaviour_streak(&behaviour, &run.run_id, score);
+        let test = d.test.as_ref().map_or_else(String::new, |t| {
+            let adjusted = match (&d.adjustment, d.p_adjusted) {
+                (Some(_), Some(a)) => format!(", {a:.2e} adjusted for the run's other scores"),
+                _ => String::new(),
+            };
+            format!(", {} test p = {:.2e}{adjusted}", t.name, t.p)
         });
+        let effect = d
+            .effect_size
+            .map_or_else(String::new, |r| format!(", effect size r = {r:.2}"));
+        let min = d.min_effect.unwrap_or(cfg.min_effect);
+        let in_a_row = if streak > 1 {
+            format!(" {streak} runs in a row have drifted on {score}.")
+        } else {
+            String::new()
+        };
         raised += notify(
             state,
             Alert {
                 id: String::new(),
                 kind: AlertKind::BehaviourDrift,
-                severity: if d.delta.abs() >= 2.0 * cfg.min_effect { Severity::Critical } else { Severity::Warning },
+                severity: if d.delta.abs() >= 2.0 * min { Severity::Critical } else { Severity::Warning },
                 title: format!("{score} dropped on {label}"),
                 detail: format!(
-                    "{score} is {} against {} on the same {} items over {} baseline runs (difference {}{test}). {} items that passed in the last baseline run fail now.",
+                    "{score} is {} against {} on the same {} items over {} baseline runs (difference {}{test}{effect}). {} items that passed in the last baseline run fail now.{in_a_row}",
                     fmt(d.current_mean),
                     fmt(d.baseline_mean),
                     d.n_current,
@@ -150,14 +170,22 @@ async fn check_suite(
                 deliveries: None,
                 experiment: suite.experiment.clone(),
                 suite_name: Some(label.clone()),
+                consecutive: Some(streak),
             },
         )
         .await as usize;
     }
-    for f in drift::data_drift(&*state.records, suite, &run.run_id, &baseline)
-        .await?
-        .1
-    {
+    let data = drift::data_history(&*state.records, suite, &baseline, cfg).await?;
+    let features: &[drift::FeatureDrift] = data
+        .iter()
+        .find(|(r, _, _)| *r == run.run_id)
+        .map_or(&[], |(_, _, f)| f.as_slice());
+    let compared = features.iter().filter(|f| !f.insufficient).count();
+    let drifting = features.iter().filter(|f| f.level == Level::Drift).count();
+    // Many features moving together is a changed input population, not a noisy feature: at least
+    // `CRITICAL_SHARE` of the features compared, and at least two of them.
+    let widespread = drifting >= 2 && drifting as f64 >= drift::CRITICAL_SHARE * compared as f64;
+    for f in features {
         if f.level != Level::Drift {
             continue;
         }
@@ -170,15 +198,24 @@ async fn check_suite(
             (_, _, Some(n)) => n.clone(),
             _ => String::new(),
         };
+        let share = if widespread {
+            format!(" {drifting} of the {compared} features compared drifted in this run.")
+        } else {
+            String::new()
+        };
         raised += notify(
             state,
             Alert {
                 id: String::new(),
                 kind: AlertKind::DataDrift,
-                severity: Severity::Warning,
+                severity: if widespread {
+                    Severity::Critical
+                } else {
+                    Severity::Warning
+                },
                 title: format!("Input feature {} shifted on {label}", f.feature),
                 detail: format!(
-                    "The distribution of {} moved against the baseline runs: {measure}.",
+                    "The distribution of {} moved against the baseline runs: {measure}.{share}",
                     f.feature
                 ),
                 suite: Some(suite.key.clone()),
@@ -191,6 +228,7 @@ async fn check_suite(
                 deliveries: None,
                 experiment: suite.experiment.clone(),
                 suite_name: Some(label.clone()),
+                consecutive: Some(drift::data_streak(&data, &run.run_id, &f.feature)),
             },
         )
         .await as usize;

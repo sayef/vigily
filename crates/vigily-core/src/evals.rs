@@ -897,6 +897,7 @@ mod tests {
             deliveries: None,
             experiment: None,
             suite_name: None,
+            consecutive: None,
         };
         assert!(raise_alert(&rs, mk("x")).await.unwrap().is_some());
         assert!(raise_alert(&rs, mk("x")).await.unwrap().is_none());
@@ -982,6 +983,7 @@ mod tests {
             deliveries: None,
             experiment: None,
             suite_name: None,
+            consecutive: None,
         }
     }
 

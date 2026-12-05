@@ -72,6 +72,74 @@ def test_builtin_evaluators():
     assert judge.version.startswith("sha256:")
 
 
+def test_evaluators_declare_drift_settings():
+    assert ev.exact_match().describe()["higher_is_better"] is True
+    latency = ev.custom(
+        "latency_ms", lambda output: 1.0, version="1", higher_is_better=False, min_effect_rel=0.05
+    )
+    assert latency.describe() == {
+        "name": "latency_ms",
+        "version": "1",
+        "kind": "custom",
+        "higher_is_better": False,
+        "min_effect_rel": 0.05,
+    }
+    gate = ev.exact_match().configure(gate=True, min_effect=0.01)
+    assert (gate.describe()["gate"], gate.describe()["min_effect"]) == (True, 0.01)
+    assert "gate" not in ev.exact_match().describe(), "configure returns a copy"
+    assert "higher_is_better" not in gate.configure(higher_is_better=None).describe()
+    with pytest.raises(TypeError):
+        ev.exact_match().configure(gate="yes")
+    with pytest.raises(ValueError):
+        ev.custom("x", lambda output: 1.0, min_effect=-1)
+    with pytest.raises(TypeError):
+        ev.exact_match().configure(direction="up")
+
+
+def test_drift_reads_the_evaluators_settings(repo):
+    """A score named "uptime" contains "time"; its evaluator says higher is better, so a drop drifts."""
+    items = [{"id": f"q{i}", "input": i, "expected": i} for i in range(40)]
+    ds = Dataset.create("uptime-checks", items, repo=repo)
+    drop = {"now": 0.0}
+    evaluators = [
+        ev.custom(
+            "uptime",
+            lambda input: 99.0 + (input % 5) * 0.1 - drop["now"],
+            version="1",
+            higher_is_better=True,
+            min_effect_rel=0.01,
+        ),
+        ev.exact_match().configure(gate=True),
+    ]
+    for day in range(3):
+        drop["now"] = 3.0 if day == 2 else 0.0
+        evaluate(
+            ds,
+            lambda x: x,
+            evaluators,
+            target_ref={"model": "probe"},
+            experiment="uptime-nightly",
+            created_at=1_780_000_000 + day * 86_400,
+            repo=repo,
+        )
+    r = Repo(repo)
+    r._sync()
+    [suite] = [s for s in r._conn.call("GET", "/api/v1/suites") if s["experiment"] == "uptime-nightly"]
+    detail = r._conn.call("GET", f"/api/v1/suites/{suite['key']}")
+    assert detail["score_meta"]["uptime"] == {"higher_is_better": True, "min_effect_rel": 0.01}
+    assert detail["score_meta"]["exact_match"] == {"higher_is_better": True, "gate": True}
+    assert detail["config"]["q"] == pytest.approx(0.10)
+    up = next(d for d in detail["drift"] if d["score"] == "uptime")
+    assert (up["direction_from"], up["higher_is_better"], up["drifted"]) == ("evaluator", True, True)
+    assert up["test"]["name"] == "wilcoxon signed-rank"
+    assert up["effect_size"] == pytest.approx(-1.0)
+    assert up["min_effect"] == pytest.approx(0.01 * up["baseline_mean"])
+    exact = next(d for d in detail["drift"] if d["score"] == "exact_match")
+    assert exact["gate"] and not exact["drifted"]
+    verdicts = {v["score"]: v for v in suite["behaviour"]}
+    assert verdicts["uptime"]["drifted"] and "p_adjusted" in verdicts["uptime"]
+
+
 def test_evaluate_records_items_scores_and_features(repo, monkeypatch):
     monkeypatch.setenv("VIGILY_SCHEDULE", "nightly-intents")
     monkeypatch.setenv("VIGILY_SCHEDULE_RUN", "00000000000000000001-1")

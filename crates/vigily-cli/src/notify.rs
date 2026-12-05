@@ -552,6 +552,9 @@ struct RuleFile {
     stop: bool,
     #[serde(default, rename = "match", skip_serializing_if = "MatchFile::is_empty")]
     matches: MatchFile,
+    /// Send drift alerts only once this many runs in a row drifted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    consecutive: Option<u32>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -658,14 +661,19 @@ pub async fn rules(c: &Client, out: &mut dyn Write, action: &RulesAction) -> Res
                                     .collect::<Vec<_>>()
                                     .join(", ")
                             },
-                            if rule.stop { "stop" } else { "" }.to_string(),
+                            match (rule.stop, rule.consecutive) {
+                                (true, Some(k)) => format!("stop, after {k} in a row"),
+                                (false, Some(k)) => format!("after {k} in a row"),
+                                (true, None) => "stop".into(),
+                                (false, None) => String::new(),
+                            },
                         ]
                     })
                     .collect();
                 write!(
                     out,
                     "{}",
-                    table(&["#", "NAME", "MATCH", "CHANNELS", "STOP"], &rows)
+                    table(&["#", "NAME", "MATCH", "CHANNELS", "OPTIONS"], &rows)
                 )?;
             }
             let defaults: Vec<&str> = channels
@@ -710,6 +718,7 @@ pub async fn rules(c: &Client, out: &mut dyn Write, action: &RulesAction) -> Res
                         name: rule.name,
                         channels: rule.channels.iter().map(|id| name_of(id)).collect(),
                         stop: rule.stop,
+                        consecutive: rule.consecutive,
                         matches: MatchFile {
                             kinds: rule.matches.kinds,
                             severities: rule.matches.severities,
@@ -728,7 +737,8 @@ pub async fn rules(c: &Client, out: &mut dyn Write, action: &RulesAction) -> Res
                     "# vigily routing rules, in order. Alerts no rule stops also go to the channels\n\
                      # marked default. Change this file and apply it with: vigily rules set FILE\n\
                      # Kinds: behaviour_drift, data_drift, schedule_failed. Severities: warning,\n\
-                     # critical. experiment, suite and schedule are globs (* any characters, ? one)."
+                     # critical. experiment, suite and schedule are globs (* any characters, ? one).\n\
+                     # consecutive = 2 sends drift alerts only once two runs in a row drifted."
                 )?;
                 write!(out, "{}", toml::to_string(&file)?)?;
             }
@@ -770,6 +780,7 @@ pub async fn rules(c: &Client, out: &mut dyn Write, action: &RulesAction) -> Res
                     },
                     channels: ids,
                     stop: r.stop,
+                    consecutive: r.consecutive,
                 });
             }
             let version = match parsed.version {

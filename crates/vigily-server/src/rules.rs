@@ -34,6 +34,8 @@ const KEY: &str = "notify/rules";
 
 /// The most rules a list holds.
 pub const MAX_RULES: usize = 200;
+/// The most drifted runs in a row a rule can wait for.
+const MAX_CONSECUTIVE: u32 = 100;
 
 /// The stored rules; version 0 when none were ever saved.
 pub async fn load(rs: &dyn RecordStore) -> vigily_core::Result<Rules> {
@@ -97,7 +99,13 @@ pub fn route(rules: &[Rule], channels: &[ChannelRecord], alert: &Alert) -> Vec<S
     let mut stopped = false;
     for r in rules {
         if matches(r, alert) {
-            to.extend(r.channels.iter().cloned());
+            // Persistence: hold a drift alert back until enough runs in a row drifted.
+            let held = r
+                .consecutive
+                .is_some_and(|k| alert.consecutive.is_some_and(|n| n < k));
+            if !held {
+                to.extend(r.channels.iter().cloned());
+            }
             if r.stop {
                 stopped = true;
                 break;
@@ -162,7 +170,8 @@ async fn put_rules(
     let req: RulesUpdate = serde_json::from_slice(&bytes).map_err(|e| {
         bad(format!(
             "send {{\"version\", \"rules\": [{{\"name\"?, \"match\": {{\"kinds\"?, \"severities\"?, \
-             \"experiment\"?, \"suite\"?, \"schedule\"?}}, \"channels\": [ids], \"stop\"?}}]}}: {e}"
+             \"experiment\"?, \"suite\"?, \"schedule\"?}}, \"channels\": [ids], \"stop\"?, \
+             \"consecutive\"?}}]}}: {e}"
         ))
     })?;
     if req.rules.len() > MAX_RULES {
@@ -175,6 +184,13 @@ async fn put_rules(
             return Err(bad(format!(
                 "rule {n} names no channels; give it channels, or set stop to keep matching alerts \
                  from the default channels"
+            )));
+        }
+        if r.consecutive
+            .is_some_and(|k| !(1..=MAX_CONSECUTIVE).contains(&k))
+        {
+            return Err(bad(format!(
+                "rule {n}: consecutive must be between 1 and {MAX_CONSECUTIVE} runs"
             )));
         }
         for c in &r.channels {
@@ -280,6 +296,7 @@ mod tests {
             deliveries: None,
             experiment: Some("intents".into()),
             suite_name: suite.map(str::to_string),
+            consecutive: None,
         }
     }
 
@@ -289,7 +306,43 @@ mod tests {
             matches: m,
             channels: channels.iter().map(|c| c.to_string()).collect(),
             stop,
+            consecutive: None,
         }
+    }
+
+    #[test]
+    fn consecutive_holds_drift_alerts_until_they_persist() {
+        let channels = [channel("slack", true, true), channel("pager", false, true)];
+        // Drift goes to the pager, and to nothing else, from the second drifted run in a row.
+        let mut persist = rule(
+            RuleMatch {
+                kinds: vec![AlertKind::BehaviourDrift],
+                ..Default::default()
+            },
+            &["pager"],
+            true,
+        );
+        persist.consecutive = Some(2);
+        let rules = [persist];
+        let mut drift = alert(
+            AlertKind::BehaviourDrift,
+            Severity::Warning,
+            Some("intent-clf-v2"),
+        );
+        drift.consecutive = Some(1);
+        assert!(
+            route(&rules, &channels, &drift).is_empty(),
+            "held back, and stopped"
+        );
+        drift.consecutive = Some(2);
+        assert_eq!(route(&rules, &channels, &drift), ["pager"]);
+        drift.consecutive = Some(5);
+        assert_eq!(route(&rules, &channels, &drift), ["pager"]);
+        // Alerts without a count are not held.
+        let mut other = rules[0].clone();
+        other.matches = RuleMatch::default();
+        let sched = alert(AlertKind::ScheduleFailed, Severity::Critical, None);
+        assert_eq!(route(&[other], &channels, &sched), ["pager"]);
     }
 
     #[test]

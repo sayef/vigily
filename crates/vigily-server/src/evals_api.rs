@@ -100,18 +100,18 @@ async fn fingerprint(
         features = s.records.keys(&format!("feat/{}/", r.run_id)).await?.len();
     }
     Ok(format!(
-        "{}:{}:{:?}:{results}:{features}:{}:{}:{}",
+        "{}:{}:{:?}:{results}:{features}:{}:{}:{}:{}",
         suite.runs.len(),
         last.map_or("", |r| r.run_id.as_str()),
         last.map(|r| r.status),
         b.updated_at,
         cfg.alpha,
-        cfg.min_effect
+        cfg.min_effect,
+        cfg.q
     ))
 }
 
-type BehaviourHistory = Vec<(String, Option<drift::BehaviourDrift>)>;
-type DataHistory = Vec<(String, Vec<String>, Vec<drift::FeatureDrift>)>;
+use drift::{BehaviourHistory, DataHistory};
 
 async fn cached<T: Send + Sync + 'static>(
     s: &AppState,
@@ -131,20 +131,20 @@ async fn cached<T: Send + Sync + 'static>(
     Ok(v)
 }
 
+/// Every score's verdicts for every finished run: the scores of a run are judged together.
 async fn behaviour(
     s: &AppState,
     suite: &Suite,
-    score: &str,
     b: &Baseline,
     cfg: DriftConfig,
     fp: &str,
 ) -> Result<Arc<BehaviourHistory>, ApiError> {
-    let key = format!("{}/behaviour/{score}", suite.key);
+    let key = format!("{}/behaviour", suite.key);
     cached(
         s,
         key,
         fp.to_string(),
-        drift::behaviour_history(&*s.records, suite, score, b, cfg),
+        drift::behaviour_suite(&*s.records, suite, b, cfg),
     )
     .await
 }
@@ -153,6 +153,7 @@ async fn data(
     s: &AppState,
     suite: &Suite,
     b: &Baseline,
+    cfg: DriftConfig,
     fp: &str,
 ) -> Result<Arc<DataHistory>, ApiError> {
     let key = format!("{}/data", suite.key);
@@ -160,7 +161,7 @@ async fn data(
         s,
         key,
         fp.to_string(),
-        drift::data_history(&*s.records, suite, b),
+        drift::data_history(&*s.records, suite, b, cfg),
     )
     .await
 }
@@ -169,6 +170,7 @@ fn drift_cfg(s: &AppState) -> DriftConfig {
     DriftConfig {
         alpha: s.config.drift.alpha,
         min_effect: s.config.drift.min_effect,
+        q: s.config.drift.q,
     }
 }
 
@@ -872,23 +874,24 @@ async fn suites(State(s): State<Arc<AppState>>) -> ApiResult<Vec<SuiteSummary>> 
         if let Some(l) = latest {
             // One fingerprint per suite: it reads the newest run's result and feature counts.
             let fp = fingerprint(&s, &suite, &baseline, cfg).await?;
+            let h = behaviour(&s, &suite, &baseline, cfg, &fp).await?;
+            let newest = h.iter().find(|(r, _)| *r == l.run_id).map(|(_, m)| m);
             for score in &suite.scores {
-                let h = behaviour(&s, &suite, score, &baseline, cfg, &fp).await?;
-                let found = h
-                    .iter()
-                    .find(|(r, _)| *r == l.run_id)
-                    .and_then(|(_, d)| d.as_ref());
-                if let Some(d) = found {
+                if let Some(d) = newest.and_then(|m| m.get(score)) {
                     verdicts.push(Verdict {
                         score: score.clone(),
                         drifted: d.drifted,
                         delta: d.delta,
                         p: d.test.as_ref().map(|t| t.p),
                         regressions: d.regressions.len(),
+                        p_adjusted: d.p_adjusted,
+                        effect_size: d.effect_size,
+                        mde: d.mde,
+                        insufficient: d.insufficient,
                     });
                 }
             }
-            let dh = data(&s, &suite, &baseline, &fp).await?;
+            let dh = data(&s, &suite, &baseline, cfg, &fp).await?;
             let dd: &[drift::FeatureDrift] = dh
                 .iter()
                 .find(|(r, _, _)| *r == l.run_id)
@@ -951,16 +954,16 @@ async fn suite(
         None => HashMap::new(),
     };
     let fp = fingerprint(&s, &suite, &baseline, cfg).await?;
+    let verdicts = behaviour(&s, &suite, &baseline, cfg, &fp).await?;
     for score in &suite.scores {
-        let verdicts = behaviour(&s, &suite, score, &baseline, cfg, &fp).await?;
         let drifted: std::collections::HashSet<String> = verdicts
             .iter()
-            .filter(|(_, d)| d.as_ref().is_some_and(|d| d.drifted))
+            .filter(|(_, m)| m.get(score).is_some_and(|d| d.drifted))
             .map(|(r, _)| r.clone())
             .collect();
         let by_run: HashMap<&str, Option<&drift::BehaviourDrift>> = verdicts
             .iter()
-            .map(|(r, d)| (r.as_str(), d.as_ref()))
+            .map(|(r, m)| (r.as_str(), m.get(score)))
             .collect();
         let mut points = Vec::new();
         for r in finished.iter().rev().take(120).rev() {
@@ -981,6 +984,8 @@ async fn suite(
                 drifted: d.is_some_and(|d| d.drifted),
                 p: d.and_then(|d| d.test.as_ref().map(|t| t.p)),
                 regressions: d.map_or(0, |d| d.regressions.len()),
+                p_adjusted: d.and_then(|d| d.p_adjusted),
+                insufficient: d.is_some_and(|d| d.insufficient),
             });
         }
         history.insert(score.clone(), points);
@@ -1016,6 +1021,7 @@ async fn suite(
         runs: suite.runs,
         baseline,
         config: cfg,
+        score_meta: suite.score_meta,
         history,
         selected,
         drift: detail,
@@ -1059,7 +1065,7 @@ async fn data_drift(
         .ok_or_else(|| not_found("this suite has no finished run yet"))?;
     let cfg = drift_cfg(&s);
     let fp = fingerprint(&s, &suite, &baseline, cfg).await?;
-    let history = data(&s, &suite, &baseline, &fp).await?;
+    let history = data(&s, &suite, &baseline, cfg, &fp).await?;
     let (base, features) = history
         .iter()
         .find(|(r, _, _)| *r == run)
@@ -1074,6 +1080,11 @@ async fn data_drift(
             psi_drift: drift::PSI_DRIFT,
             js_moderate: drift::JS_MODERATE,
             js_drift: drift::JS_DRIFT,
+            q: Some(cfg.q),
+            min_values: Some(drift::MIN_VALUES),
+            wasserstein: Some(drift::WASSERSTEIN_MIN),
+            rare_share: Some(drift::RARE_SHARE),
+            critical_share: Some(drift::CRITICAL_SHARE),
         },
     }))
 }
