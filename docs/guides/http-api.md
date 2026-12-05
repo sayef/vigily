@@ -217,7 +217,8 @@ never the value. E-mail settings are `host`, `port` (587, 465 or 25 by default),
 | `PUT /api/v1/notifications/rules` | admin | `{version, rules}` → the saved rules with the next version; 409 `conflict` when they changed since `version` |
 
 Each rule is `{name?, match: {kinds?, severities?, experiment?, suite?, schedule?}, channels,
-stop?, consecutive?}`. `kinds` are alert kinds (`behaviour_drift`, `data_drift`, `schedule_failed`),
+stop?, consecutive?}`. `kinds` are alert kinds (`behaviour_drift`, `data_drift`, `schedule_failed`,
+`connector_failed`),
 `severities` are `warning` and `critical`, and `experiment`, `suite` (its name or key) and
 `schedule` are glob patterns (`*` any characters, `?` one); a field left out matches every alert.
 Every matching rule adds its channels; after the list, the alert also goes to every channel marked
@@ -259,7 +260,8 @@ A `webhook` channel (and `[alerts] webhook`) posts this JSON document (`Content-
 }
 ```
 
-`kind` is `behaviour_drift`, `data_drift`, `schedule_failed`, or `test` for a test send; `severity`
+`kind` is `behaviour_drift`, `data_drift`, `schedule_failed`, `connector_failed`, or `test` for a
+test send; a client reads kinds it does not know as unknown rather than failing. `severity`
 is `warning` or `critical`; `created_at` is in UTC microseconds and `time` is the same instant in
 RFC 3339; `url` opens the alert's page in the web app (`--public-url`, else the engine's own
 address). With a `signing_key`, each request carries `X-Vigily-Timestamp` (Unix seconds) and

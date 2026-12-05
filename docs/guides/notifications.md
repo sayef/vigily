@@ -232,7 +232,7 @@ Rules are an ordered list. Each matches alerts by any of:
 
 | Field | Matches |
 |---|---|
-| `kinds` | `behaviour_drift`, `data_drift`, `schedule_failed` |
+| `kinds` | `behaviour_drift`, `data_drift`, `schedule_failed`, `connector_failed` |
 | `severities` | `warning`, `critical` |
 | `experiment` | a glob on the experiment (project) name |
 | `suite` | a glob on the suite's name or key |

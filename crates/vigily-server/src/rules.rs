@@ -193,6 +193,15 @@ async fn put_rules(
                 "rule {n}: consecutive must be between 1 and {MAX_CONSECUTIVE} runs"
             )));
         }
+        if r.matches
+            .kinds
+            .contains(&vigily_api::evals::AlertKind::Unknown)
+        {
+            return Err(bad(format!(
+                "rule {n} names an alert kind this engine does not know; the kinds are \
+                 behaviour_drift, data_drift, schedule_failed and connector_failed"
+            )));
+        }
         for c in &r.channels {
             if !channels.iter().any(|x| &x.id == c) {
                 return Err(bad(format!(
