@@ -816,11 +816,24 @@ fn parse_rules(file: &str, text: &str) -> Result<RulesFile> {
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("json"))
         || (file == "-" && text.trim_start().starts_with('{'));
-    if json {
-        serde_json::from_str(text).with_context(|| format!("{file} is not a valid rules file"))
+    let rules: RulesFile = if json {
+        serde_json::from_str(text).with_context(|| format!("{file} is not a valid rules file"))?
     } else {
-        toml::from_str(text).with_context(|| format!("{file} is not a valid rules file"))
+        toml::from_str(text).with_context(|| format!("{file} is not a valid rules file"))?
+    };
+    // Unknown kinds read as `Unknown` (so alerts of newer engines still list); a rules file must
+    // name real ones.
+    if rules
+        .rules
+        .iter()
+        .any(|r| r.matches.kinds.contains(&AlertKind::Unknown))
+    {
+        bail!(
+            "{file} names an unknown alert kind; use behaviour_drift, data_drift, schedule_failed \
+             or connector_failed"
+        );
     }
+    Ok(rules)
 }
 
 // ---------------------------------------------------------------------------------------------

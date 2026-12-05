@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Activity, BellOff, CalendarX, ChevronDown, TriangleAlert } from "lucide-react";
+import { Activity, BellOff, CalendarX, ChevronDown, TriangleAlert, Unplug } from "lucide-react";
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { toast } from "sonner";
@@ -18,6 +18,7 @@ const KIND: Record<Alert["kind"], { label: string; icon: typeof Activity }> = {
   behaviour_drift: { label: "Behaviour drift", icon: Activity },
   data_drift: { label: "Input drift", icon: TriangleAlert },
   schedule_failed: { label: "Schedule failed", icon: CalendarX },
+  connector_failed: { label: "Connector failed", icon: Unplug },
 };
 
 export function AlertsPage() {

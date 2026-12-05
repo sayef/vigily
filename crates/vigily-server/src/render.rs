@@ -9,9 +9,9 @@ use vigily_api::notifications::{ChannelKind, WebhookAlert, WebhookPayload};
 #[derive(Clone, Debug, PartialEq)]
 pub struct Message {
     pub alert_id: String,
-    /// `behaviour_drift`, `data_drift`, `schedule_failed`, or `test`.
+    /// `behaviour_drift`, `data_drift`, `schedule_failed`, `connector_failed`, or `test`.
     pub kind: String,
-    /// `Evaluation regression`, `Data drift`, `Schedule failed`, `Test`.
+    /// `Evaluation regression`, `Data drift`, `Schedule failed`, `Connector failed`, `Test`.
     pub kind_label: String,
     /// `warning` or `critical`.
     pub severity: String,
@@ -34,6 +34,8 @@ fn kind_name(k: AlertKind) -> &'static str {
         AlertKind::BehaviourDrift => "behaviour_drift",
         AlertKind::DataDrift => "data_drift",
         AlertKind::ScheduleFailed => "schedule_failed",
+        AlertKind::ConnectorFailed => "connector_failed",
+        AlertKind::Unknown => "unknown",
     }
 }
 
@@ -42,6 +44,8 @@ fn kind_label(k: AlertKind) -> &'static str {
         AlertKind::BehaviourDrift => "Evaluation regression",
         AlertKind::DataDrift => "Data drift",
         AlertKind::ScheduleFailed => "Schedule failed",
+        AlertKind::ConnectorFailed => "Connector failed",
+        AlertKind::Unknown => "Alert",
     }
 }
 

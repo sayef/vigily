@@ -170,6 +170,26 @@ fn prompts_keep_their_wire_shape() {
     same::<vigily_api::prompts::PromptLinks>("prompt_links");
 }
 
+#[test]
+fn connectors_keep_their_wire_shape() {
+    use vigily_api::connectors::{ConnectorLog, Connectors, NewConnector, SyncReport};
+    same::<Connectors>("connectors");
+    same::<NewConnector>("connector_new");
+    same::<ConnectorLog>("connector_log");
+    same::<SyncReport>("connector_sync");
+}
+
+/// A client of this version lists alerts of kinds a newer engine adds, as `Unknown`.
+#[test]
+fn alerts_of_unknown_kinds_still_read() {
+    let mut alerts = fixture("alerts");
+    alerts[0]["kind"] = "kind_from_a_newer_engine".into();
+    alerts[1]["kind"] = "connector_failed".into();
+    let read: Vec<evals::Alert> = serde_json::from_value(alerts).unwrap();
+    assert_eq!(read[0].kind, evals::AlertKind::Unknown);
+    assert_eq!(read[1].kind, evals::AlertKind::ConnectorFailed);
+}
+
 /// The variable rules the Python SDK follows too (its tests read the same file).
 #[test]
 fn prompt_variables_follow_the_shared_cases() {

@@ -5,9 +5,10 @@
 //! request is refused when any address is loopback, link-local, private (RFC 1918), shared
 //! (100.64.0.0/10), unique-local (`fc00::/7`), unspecified, multicast or broadcast, including
 //! IPv4-mapped forms. The request then connects to the checked addresses only, so a second DNS
-//! answer cannot point it elsewhere, and follows no redirects. `[notifications]
-//! allow_private_networks = true` in vigily.toml lifts this; local mode (one user on a laptop)
-//! allows every address, and so does the operator's own `[alerts] webhook`.
+//! answer cannot point it elsewhere, and follows no redirects. The same guard applies to the
+//! hosts of connectors (Langfuse). `[network] allow_private_networks = true` in vigily.toml (or
+//! its old name under `[notifications]`) lifts this; local mode (one user on a laptop) allows
+//! every address, and so does the operator's own `[alerts] webhook`.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
@@ -100,8 +101,8 @@ pub async fn client_for(
     if let Some(bad) = addrs.iter().find(|a| !public(a.ip())) {
         return Err(format!(
             "refused to send to {host}: it resolves to {}, a loopback, private or link-local \
-             address. Set allow_private_networks = true under [notifications] in vigily.toml to \
-             allow internal targets",
+             address. Set allow_private_networks = true under [network] in vigily.toml to allow \
+             internal targets",
             bad.ip()
         ));
     }

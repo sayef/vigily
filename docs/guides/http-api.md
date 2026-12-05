@@ -24,8 +24,8 @@ unknown token is a 401 `unauthorized`, a token without the route's scope a 403 `
 
 **Errors.** Every error answer is `{"error": {"code", "message", "position"?}}`, where `code` is one
 of `not_found`, `invalid_argument`, `conflict`, `run_deleted`, `unauthorized`, `forbidden`,
-`too_large`, `overloaded`, `internal`, `tag_blocks_purge`, `secret_key_missing` or
-`prompt_imported`, and `position` points into a run query that did not parse.
+`too_large`, `overloaded`, `internal`, `tag_blocks_purge`, `secret_key_missing`,
+`prompt_imported` or `bad_signature`, and `position` points into a run query that did not parse.
 
 **Bodies.** Write routes take `Content-Type: application/json` (ingest also
 `application/x-ndjson`) and may be gzip-compressed (`Content-Encoding: gzip`), up to 32 MiB after
@@ -160,7 +160,9 @@ with a letter or `_` and continues with letters, digits, `_`, `.` or `-`. Each v
 top_p, stop, seed, response_format, tools, ...), `config` (the rest of the provider configuration,
 kept as it is), `commit_message`, `author` (the principal that pushed it), `created_at`,
 `content_hash` and `changes` (`{from, added, removed}`: template lines against the previous
-version). `content_hash` is BLAKE3 over the template, model, params and config with object keys
+version). Imported versions add `upstream` (`{connector, id, version, updated_at?}`), `resolved`
+(the template with prompt references inlined, when the connector stores it and it differs) and
+`upstream_deleted: true` once the source deleted them. `content_hash` is BLAKE3 over the template, model, params and config with object keys
 sorted and text in Unicode NFC; labels and tags are not part of it. A push whose hash equals the
 newest version's makes no version, so pushes can be retried; its `labels` still move to that
 version and its `tags`, when given, replace the prompt's. Pushing an older text again makes a new
@@ -169,8 +171,9 @@ version.
 **Events and the audit trail.** `action` is `created`, `labelled` (with `previous`, the version the
 label pointed at before, when it moved), `unlabelled`, or `deleted` (a version removed at an
 import's source). New versions, label moves and deletions are also written to the
-[audit trail](#secrets-and-the-audit-trail) as `prompt.created`, `prompt.labelled`, `prompt.unlabelled` and
-`prompt.deleted`, with targets such as `support/answer@8` and `support/answer@8 production`.
+[audit trail](#secrets-and-the-audit-trail) as `prompt.created`, `prompt.labelled`, `prompt.unlabelled`,
+`prompt.deleted` and `prompt.upstream_deleted`, with targets such as `support/answer@8` and
+`support/answer@8 production`.
 
 **Links.** A run links to a version through the reserved parameter `__prompt__ = {name, version,
 content_hash?}` (the SDK's `evaluate(prompt=...)` and `run.link_prompt(...)` set it). Eval runs
@@ -182,8 +185,79 @@ left out. A span links through its `prompt: {name, version}` field or the attrib
 `langfuse.prompt.*` names work too); trace summaries list up to 8 distinct versions as `prompts`.
 Links are computed from runs and traces, so they stay readable after a prompt is deleted.
 
-Prompts with `source: langfuse` are imported by a connector and read-only: pushes and label
-changes answer 409 `prompt_imported`.
+Prompts with `source: langfuse` are imported by a [connector](#connectors) and read-only: pushes
+and label changes answer 409 `prompt_imported`. `DELETE` removes one from vigily only; a later full
+sync imports it again while the connector exists.
+
+## Connectors
+
+A connector imports prompts from Langfuse: every version, the labels that point at them and the
+prompt's tags, as read-only prompts named `langfuse/<connector>/<name>`. The `vigily connectors`
+commands use these routes.
+
+| Method and path | Scope | Answer |
+|---|---|---|
+| `GET /api/v1/connectors` | read | `{connectors}`: each `{id, name, kind, enabled, settings, secrets, folder, webhook_path, status, created_at, updated_at, changed_by?}`, secrets as states only |
+| `POST /api/v1/connectors` | admin | `{name, kind?, enabled?, host?, public_key, interval?, resolve?, prompts?, secrets}` → 201 with the connector |
+| `GET /api/v1/connectors/{id}` | read | one connector |
+| `PATCH /api/v1/connectors/{id}` | admin | `{enabled?, host?, public_key?, interval?, resolve?, prompts?, secrets?}` → the connector; the name cannot change |
+| `DELETE /api/v1/connectors/{id}?prompts=keep\|delete` | admin | removes the connector, its secrets, status and log → `{deleted, prompts_deleted}`; its prompts stay unless `prompts=delete` |
+| `GET /api/v1/connectors/{id}/status` | read | `{state, last_sync?, last_success_at?, last_error?, failures, prompts, totals, next_sync_at?}` |
+| `GET /api/v1/connectors/{id}/log?kind=&limit=` | read | `{entries}`: each `{at, level, kind, prompt?, version?, message}`, newest first; `kind` is `sync`, `conflict` or `webhook` |
+| `POST /api/v1/connectors/{id}/sync` | admin | syncs now and answers the report `{trigger, full, prompt?, started_at, finished_at, ok, counts, requests, error?}`; 409 when disabled |
+| `POST /api/v1/connectors/{id}/webhook` | open | a Langfuse prompt-version event, signed → 202 `{event, prompt?}`, or 200 with `duplicate: true` for an event id seen in the last 24 hours |
+
+**Settings.** `kind` is `langfuse` (the only kind). `host` is `https://cloud.langfuse.com` (EU) by
+default; other Langfuse Cloud regions (`https://us.cloud.langfuse.com`, ...) and self-hosted
+addresses work too, as an http(s) URL without user name, query or fragment. `public_key` is the
+project's public key (`pk-lf-...`). `interval` is the polling interval in seconds, 60 to 86 400 (300
+by default). `resolve: true` also stores each version's resolved template. `prompts` is a list of
+glob patterns on Langfuse names (`*` any characters, `?` one); empty imports every prompt. The
+`name` (1 to 64 letters, digits, `.`, `_`, `-`) is the folder of the imported prompts, so it is
+fixed. Secret fields are `secret_key` (required) and `webhook_secret` (optional), set as
+`{"value": "..."}` or `{"env": "NAME"}` like a channel's and answered as
+[states](#secrets-and-the-audit-trail); they are stored as `connector.<id>.secret_key` and
+`connector.<id>.webhook_secret`.
+
+**Sync.** The engine syncs each enabled connector once per interval, and on `POST .../sync`. It
+reads `GET /api/public/v2/prompts` page by page with HTTP Basic authentication (public key and
+secret key): every prompt on the first sync and once a day, otherwise those updated since the last
+successful sync less five minutes. For each prompt it fetches the versions it does not have, raw
+(`resolve=false`) and, with `resolve`, resolved; it then reads the version each label points at and
+sets the prompt's labels and tags to match. Langfuse's own `latest` label is left out, since
+`latest` is implicit in vigily. Version numbers stay as in Langfuse, `config.model` becomes `model`,
+and `temperature`, `max_tokens`, `top_p`, `stop`, `seed`, `response_format` and `tools` move to
+`params`; the rest stays in `config`. A version is identified by its name and number, so syncs and
+webhooks never store one twice. A version the source no longer lists is kept, marked
+`upstream_deleted`, and loses its labels. Each request times out after 30 seconds and is tried three
+times, waiting 2 and 4 seconds, after a connection error, 408, 429 or 5xx; a `Retry-After` in
+seconds is waited for as given, up to two minutes. 401 and 403 are not retried.
+
+**Status.** `state` is `never`, `ok`, `retrying` (the last sync failed), `failing` (three or more in
+a row failed) or `disabled`. `counts` and `totals` hold `{prompts, versions, labels, deleted,
+conflicts}`. When a connector reaches three failures in a row, it raises one `connector_failed`
+alert (critical) for that run of failures, routed by the [routing rules](#routing-rules) like any
+alert; after a successful sync, a new run of failures raises a new one.
+
+**Conflict log.** What cannot be imported cleanly is logged once with `kind: conflict` and skipped:
+a Langfuse name or label that breaks vigily's naming rules, a prompt type other than text or chat
+(or a message whose content is not text), a name already used by a prompt pushed to vigily or
+imported by another connector, and a stored version whose content changed at the source. In the
+last case vigily keeps the version it stored first.
+
+**Webhooks.** In Langfuse, add a prompt webhook (Prompts → Automations) whose URL is the engine's
+public address followed by `webhook_path`, and store its signing secret as the connector's
+`webhook_secret`. The route takes no token. It answers 401 `bad_signature` unless
+`x-langfuse-signature: t=<unix seconds>,v1=<hex>` holds the HMAC-SHA256 of `<t>.<raw body>` under
+the secret (compared in constant time) and `t` is within five minutes of the engine's clock; 403
+when the connector has no webhook secret, 409 when it is disabled. A verified event with
+`type: prompt-version` starts a sync of the prompt it names. The event is only a hint: the sync
+reads the prompt through the API, so a replayed or reordered event cannot store stale content.
+Polling alone keeps prompts current; webhooks bring changes in within seconds.
+
+In server mode the connector's host passes the same check as notification webhooks: an address on
+a loopback, private, link-local or unique-local network is refused unless `[network]
+allow_private_networks` is set ([configuration](configuration.md#vigilytoml)).
 
 ## Notification channels
 
@@ -217,7 +291,8 @@ never the value. E-mail settings are `host`, `port` (587, 465 or 25 by default),
 | `PUT /api/v1/notifications/rules` | admin | `{version, rules}` → the saved rules with the next version; 409 `conflict` when they changed since `version` |
 
 Each rule is `{name?, match: {kinds?, severities?, experiment?, suite?, schedule?}, channels,
-stop?, consecutive?}`. `kinds` are alert kinds (`behaviour_drift`, `data_drift`, `schedule_failed`),
+stop?, consecutive?}`. `kinds` are alert kinds (`behaviour_drift`, `data_drift`, `schedule_failed`,
+`connector_failed`),
 `severities` are `warning` and `critical`, and `experiment`, `suite` (its name or key) and
 `schedule` are glob patterns (`*` any characters, `?` one); a field left out matches every alert.
 Every matching rule adds its channels; after the list, the alert also goes to every channel marked
@@ -259,7 +334,8 @@ A `webhook` channel (and `[alerts] webhook`) posts this JSON document (`Content-
 }
 ```
 
-`kind` is `behaviour_drift`, `data_drift`, `schedule_failed`, or `test` for a test send; `severity`
+`kind` is `behaviour_drift`, `data_drift`, `schedule_failed`, `connector_failed`, or `test` for a
+test send; a client reads kinds it does not know as unknown rather than failing. `severity`
 is `warning` or `critical`; `created_at` is in UTC microseconds and `time` is the same instant in
 RFC 3339; `url` opens the alert's page in the web app (`--public-url`, else the engine's own
 address). With a `signing_key`, each request carries `X-Vigily-Timestamp` (Unix seconds) and

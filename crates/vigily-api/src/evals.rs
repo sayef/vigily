@@ -204,6 +204,12 @@ pub enum AlertKind {
     BehaviourDrift,
     DataDrift,
     ScheduleFailed,
+    /// A connector's syncs failed several times in a row.
+    ConnectorFailed,
+    /// A kind this build does not know, from a newer engine. Never raised; routing rules refuse
+    /// it.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -155,8 +155,8 @@ keep_output = 50                         # captured output kept for the newest r
 [alerts]
 webhook = "https://hooks.example.com/vigily"   # deprecated: a read-only webhook channel
 
-[notifications]
-allow_private_networks = false           # server mode: allow webhooks to internal addresses
+[network]
+allow_private_networks = false           # server mode: allow webhooks and connectors to internal addresses
 
 [drift]
 alpha = 0.01                             # each score's own p-value must be below this
@@ -188,13 +188,15 @@ meaning), and says so at start. Add a webhook channel instead (`vigily channels 
 webhook --default`), and remove the line. [Alert notifications](notifications.md) covers channels
 and routing rules.
 
-`[notifications] allow_private_networks`: an engine in server mode resolves each Slack, Teams,
-Discord and webhook target and refuses to send when it points at a loopback, private (10/8,
+`[network] allow_private_networks`: an engine in server mode resolves each Slack, Teams,
+Discord and webhook target, and each connector's host, and refuses to connect when it points at a loopback, private (10/8,
 172.16/12, 192.168/16), shared (100.64/10), link-local (169.254/16, fe80::/10) or unique-local
 (fc00::/7) address, so channels made through the API cannot reach the engine's own network. It
 then connects to the addresses it checked and follows no redirects. Set this to `true` when
-alerts go to internal services. A local engine allows any address, and so does `[alerts]
-webhook`, which only the operator can set.
+alerts go to internal services or a connector reads a self-hosted Langfuse on an internal network.
+A local engine allows any address, and so does `[alerts] webhook`, which only the operator can set.
+The setting was called `[notifications] allow_private_networks` in earlier releases; that name
+still works, and the engine logs a warning asking to move it.
 
 See [scheduled evaluations](scheduled-evals.md) for what a schedule may run and how it is contained,
 and [drift methods](drift.md) for what `alpha`, `min_effect` and `q` control.
