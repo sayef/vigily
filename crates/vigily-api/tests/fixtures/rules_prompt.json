@@ -1,0 +1,22 @@
+{
+  "version": 4,
+  "rules": [
+    {
+      "name": "support prompt changes to the prompt owners",
+      "match": {
+        "kinds": [
+          "prompt_drift"
+        ],
+        "severities": [
+          "critical"
+        ],
+        "prompt": "support/*"
+      },
+      "channels": [
+        "a0b1c2d3e4f50617"
+      ]
+    }
+  ],
+  "updated_at": 1796511804000000,
+  "changed_by": "admin"
+}

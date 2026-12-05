@@ -1,0 +1,30 @@
+[
+  {
+    "id": "00001796511804000000-4be1c2",
+    "kind": "prompt_drift",
+    "severity": "critical",
+    "title": "support/answer v8: major change against production v7",
+    "detail": "support/answer v7 → v8 (production): major change; variable {{product}} was removed; not evaluated yet.",
+    "suite": null,
+    "run_id": null,
+    "schedule": null,
+    "created_at": 1796511804000000,
+    "acknowledged_at": null,
+    "dedupe": "prompt/support/answer/7->8/static",
+    "delivered": null,
+    "prompt": "support/answer",
+    "prompt_versions": {
+      "from": 7,
+      "to": 8
+    },
+    "prompt_drift": {
+      "pair": "label:production",
+      "level": "major",
+      "summary": "support/answer v7 → v8 (production): major change; variable {{product}} was removed; not evaluated yet.",
+      "explanation": [
+        "Variable {{product}} was removed; callers that pass it now lose it.",
+        "System message edited: 4 % of its words changed."
+      ]
+    }
+  }
+]

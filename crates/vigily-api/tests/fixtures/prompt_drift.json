@@ -1,0 +1,98 @@
+{
+  "name": "support/answer",
+  "from": 7,
+  "to": 8,
+  "pair": "label:production",
+  "level": "major",
+  "checks": [
+    {
+      "check": "structural",
+      "level": "major",
+      "findings": [
+        {
+          "what": "variable_removed",
+          "level": "major",
+          "detail": "product"
+        }
+      ]
+    },
+    {
+      "check": "text",
+      "level": "minor",
+      "token_distance": 0.0417,
+      "changed_lines": 2,
+      "message": "system",
+      "messages": [
+        {
+          "message": "system",
+          "level": "minor",
+          "token_distance": 0.0417,
+          "changed_lines": 2
+        }
+      ]
+    },
+    {
+      "check": "parameters",
+      "level": "unchanged",
+      "findings": []
+    }
+  ],
+  "summary": "support/answer v7 → v8 (production): major change; variable {{product}} was removed; not evaluated yet.",
+  "explanation": [
+    "Variable {{product}} was removed; callers that pass it now lose it.",
+    "System message edited: 4 % of its words changed."
+  ],
+  "computed_at": 1796511804000000,
+  "config_digest": "aafdeb9e4de4c43b",
+  "blocks": [
+    {
+      "message": "system",
+      "from_role": "system",
+      "to_role": "system",
+      "lines": [
+        {
+          "tag": "delete",
+          "old": 1,
+          "spans": [
+            {
+              "text": "You are a support assistant "
+            },
+            {
+              "text": "for {{product}}",
+              "changed": true
+            },
+            {
+              "text": ". Answer briefly."
+            }
+          ]
+        },
+        {
+          "tag": "insert",
+          "new": 1,
+          "spans": [
+            {
+              "text": "You are a support assistant. Answer briefly."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "message": "user",
+      "from_role": "user",
+      "to_role": "user",
+      "lines": [
+        {
+          "tag": "equal",
+          "old": 1,
+          "new": 1,
+          "spans": [
+            {
+              "text": "{{question}}"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

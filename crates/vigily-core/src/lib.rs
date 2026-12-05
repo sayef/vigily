@@ -24,6 +24,7 @@ pub mod evals;
 mod kv0_store;
 pub mod memory;
 pub mod model;
+pub mod prompt_drift;
 pub mod prompts;
 pub mod query;
 pub mod records;

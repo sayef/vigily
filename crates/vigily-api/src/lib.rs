@@ -22,6 +22,8 @@
 //!   of configuration changes.
 //! - [`prompts`]: the prompt registry: prompts, their immutable versions, labels and the
 //!   changes to them; the template variable parser.
+//! - [`prompt_drift`]: the static and behavioural verdicts on a change of prompt version, the
+//!   side-by-side diff and the drift settings.
 //! - [`ingest`]: the batches of operations a client writes runs with, and their reports.
 //! - [`local`]: where an engine on this machine writes down its address and token; with the
 //!   `client` feature, finding or starting it (`local::resolve`).
@@ -41,6 +43,7 @@ pub mod ingest;
 pub mod local;
 pub mod model;
 pub mod notifications;
+pub mod prompt_drift;
 pub mod prompts;
 pub mod runs;
 pub mod secrets;

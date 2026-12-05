@@ -1,0 +1,40 @@
+{
+  "name": "examples/support-answer",
+  "from": 1,
+  "to": 2,
+  "pair": "previous",
+  "level": "cosmetic",
+  "checks": [
+    {
+      "check": "structural",
+      "level": "unchanged",
+      "findings": []
+    },
+    {
+      "check": "text",
+      "level": "cosmetic",
+      "token_distance": 0.0,
+      "changed_lines": 8,
+      "message": "template",
+      "messages": [
+        {
+          "message": "template",
+          "level": "cosmetic",
+          "token_distance": 0.0,
+          "changed_lines": 8
+        }
+      ]
+    },
+    {
+      "check": "parameters",
+      "level": "unchanged",
+      "findings": []
+    }
+  ],
+  "summary": "examples/support-answer v1 → v2 (previous version): cosmetic change only; not evaluated yet.",
+  "explanation": [
+    "Template: whitespace or letter case only."
+  ],
+  "computed_at": 0,
+  "config_digest": "aafdeb9e4de4c43b"
+}

@@ -20,6 +20,7 @@
     p = vigily.prompts.get("support/answer", version=7)   # or label="staging"
     messages = p.compile(product="the example app", question="How do I reset my password?")
     vigily.prompts.label("support/answer", 8, "production")
+    vigily.prompts.diff("support/answer", 7, 8)["level"]  # "major": how much changed
 
     vigily.evaluate(ds, target, evaluators, prompt=p)     # the eval run records the version
     run.link_prompt(p)                                    # so does any other run
@@ -51,7 +52,7 @@ from typing import Any
 
 from vigily import _jsonable, _quote, _sender
 
-__all__ = ["PromptVersion", "get", "label", "push", "resolve", "span_link", "variables"]
+__all__ = ["PromptVersion", "diff", "get", "label", "push", "resolve", "span_link", "variables"]
 
 #: A variable reference: ``{{name}}`` with optional spaces or tabs inside the braces.
 VARIABLE = re.compile(r"\{\{[ \t]*([A-Za-z_][A-Za-z0-9_.\-]*)[ \t]*\}\}")
@@ -278,6 +279,30 @@ def label(
         _labels.pop((conn.key, name, label), None)
         _labels.pop((conn.key, name, ""), None)
     return dict(head.get("labels") or {})
+
+
+def diff(
+    name: str,
+    from_version: int | None = None,
+    to_version: int | None = None,
+    *,
+    repo: str | os.PathLike[str] | None = None,
+) -> dict[str, Any]:
+    """The drift verdict of two versions of prompt ``name`` (``GET prompts/{name}/diff``): its
+    ``level`` (``unchanged``, ``cosmetic``, ``minor``, ``moderate`` or ``major``), the evidence of
+    each check under ``checks``, a one-line ``summary``, the ``explanation`` lines and the
+    side-by-side ``blocks``. Without ``to_version``, the newest version; without
+    ``from_version``, the version labelled ``production`` when that is another one, else the
+    version before. ``behaviour`` is set when both versions were evaluated."""
+    query = {"from": from_version, "to": to_version}
+    conn = _sender.connection(repo)
+    return dict(
+        conn.call(
+            "GET",
+            f"/api/v1/prompts/{_quote(name)}/diff",
+            query={k: int(v) for k, v in query.items() if v is not None},
+        )
+    )
 
 
 def resolve(prompt: Any, *, repo: Any = None, conn: Any = None) -> PromptVersion:

@@ -28,6 +28,7 @@ use crate::notifications::{
     Channel, ChannelDeleted, ChannelPatch, Channels, Deliveries, NewChannel, Rules, RulesUpdate,
     TestResult,
 };
+use crate::prompt_drift::{Calibration, DiffQuery, PromptDrift, PromptDrifts, PromptSettings};
 use crate::prompts::{
     LinksQuery, NewPromptVersion, Prompt, PromptDeleted, PromptEvents, PromptLinks, PromptQuery,
     PromptVersion, PromptVersions, Prompts, PromptsQuery, SetLabel,
@@ -840,6 +841,33 @@ impl Client {
     pub async fn delete_prompt(&self, name: &str) -> Result<PromptDeleted> {
         self.read(self.request(Method::DELETE, self.url(&format!("/prompts/{}", seg(name)))))
             .await
+    }
+
+    /// `GET prompts/{name}/diff`: the drift verdict of two versions with the side-by-side diff.
+    pub async fn prompt_diff(&self, name: &str, query: &DiffQuery) -> Result<PromptDrift> {
+        self.get_query(&format!("/prompts/{}/diff", seg(name)), query)
+            .await
+    }
+
+    /// `GET prompts/{name}/drift`: every verdict computed for the prompt, newest first.
+    pub async fn prompt_drift(&self, name: &str) -> Result<PromptDrifts> {
+        self.get(&format!("/prompts/{}/drift", seg(name))).await
+    }
+
+    /// `GET prompts/{name}/calibration`: the text distance of each step of the history.
+    pub async fn prompt_calibration(&self, name: &str) -> Result<Calibration> {
+        self.get(&format!("/prompts/{}/calibration", seg(name)))
+            .await
+    }
+
+    /// `GET prompts/settings`: drift thresholds, watched labels and alert settings.
+    pub async fn prompt_settings(&self) -> Result<PromptSettings> {
+        self.get("/prompts/settings").await
+    }
+
+    /// `PUT prompts/settings`: replaces the settings (admin); `version` must be the one read.
+    pub async fn put_prompt_settings(&self, settings: &PromptSettings) -> Result<PromptSettings> {
+        self.call(Method::PUT, "/prompts/settings", settings).await
     }
 }
 

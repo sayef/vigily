@@ -1,0 +1,1056 @@
+{
+  "cases": [
+    {
+      "id": "identical",
+      "description": "The same content.",
+      "expected": "unchanged",
+      "from": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      },
+      "to": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      }
+    },
+    {
+      "id": "whitespace_only",
+      "description": "Extra spaces, trailing whitespace and Windows line endings.",
+      "expected": "cosmetic",
+      "from": {
+        "template": "Summarise the following ticket for an on-call engineer in at most three sentences. Mention the affected component and the customer's main request, and leave out greetings and signatures.\n\nTicket:\n{{ticket}}",
+        "model": "example-model"
+      },
+      "to": {
+        "template": "Summarise the following ticket for an on-call engineer in at most three  sentences. Mention the affected component and the customer's main request, and leave out greetings and signatures.\r\n\r\nTicket:\r\n{{ticket}}  ",
+        "model": "example-model"
+      }
+    },
+    {
+      "id": "case_only",
+      "description": "Letter case changed only.",
+      "expected": "cosmetic",
+      "from": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      },
+      "to": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. NEVER INVENT order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      }
+    },
+    {
+      "id": "typo",
+      "description": "One word misspelled.",
+      "expected": "minor",
+      "from": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      },
+      "to": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a frienldy, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      }
+    },
+    {
+      "id": "synonym_swap",
+      "description": "One word replaced by a synonym.",
+      "expected": "minor",
+      "from": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      },
+      "to": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, brief tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      }
+    },
+    {
+      "id": "sentence_added",
+      "description": "One sentence added to the system message.",
+      "expected": "moderate",
+      "from": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      },
+      "to": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates. Keep answers under one hundred words."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      }
+    },
+    {
+      "id": "sentence_removed",
+      "description": "One sentence removed from the system message.",
+      "expected": "moderate",
+      "from": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      },
+      "to": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      }
+    },
+    {
+      "id": "rewrite_same_meaning",
+      "description": "The system message reworded throughout with the same meaning (a semantic check would call it minor).",
+      "expected": "major",
+      "from": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      },
+      "to": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You help customers of {{product}} with their questions. Reply warmly and briefly. When the answer is unknown to you, admit it and point them to the support team. Do not make up prices, delivery dates or order numbers."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      }
+    },
+    {
+      "id": "system_rewritten",
+      "description": "The system message replaced by different instructions.",
+      "expected": "major",
+      "from": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      },
+      "to": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a sales assistant for {{product}}. Recommend the premium plan whenever it fits and mention the current discount."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      }
+    },
+    {
+      "id": "prose_to_json",
+      "description": "The answer asked for as JSON instead of prose.",
+      "expected": "moderate",
+      "from": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      },
+      "to": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates. Respond in JSON with the keys answer and confidence."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      }
+    },
+    {
+      "id": "response_format_added",
+      "description": "params.response_format added.",
+      "expected": "major",
+      "from": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      },
+      "to": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model",
+        "params": {
+          "response_format": {
+            "type": "json_object"
+          }
+        }
+      }
+    },
+    {
+      "id": "tools_changed",
+      "description": "A tool added to params.tools.",
+      "expected": "major",
+      "from": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model",
+        "params": {
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "lookup_order",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "to": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model",
+        "params": {
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "lookup_order",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "cancel_order",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "variable_renamed",
+      "description": "{{product}} renamed to {{brand}}.",
+      "expected": "major",
+      "from": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      },
+      "to": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{brand}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      }
+    },
+    {
+      "id": "variable_removed",
+      "description": "{{product}} removed from the system message.",
+      "expected": "major",
+      "from": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      },
+      "to": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      }
+    },
+    {
+      "id": "variable_added",
+      "description": "{{language}} added.",
+      "expected": "moderate",
+      "from": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      },
+      "to": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates. Answer in {{language}}."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      }
+    },
+    {
+      "id": "placeholder_added",
+      "description": "A chat history placeholder added.",
+      "expected": "moderate",
+      "from": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      },
+      "to": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "placeholder": "history"
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      }
+    },
+    {
+      "id": "system_added",
+      "description": "A system message added to a prompt without one.",
+      "expected": "major",
+      "from": {
+        "template": [
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      },
+      "to": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      }
+    },
+    {
+      "id": "system_removed",
+      "description": "The system message removed.",
+      "expected": "major",
+      "from": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      },
+      "to": {
+        "template": [
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      }
+    },
+    {
+      "id": "message_appended",
+      "description": "An assistant message added after the user message (prefill).",
+      "expected": "moderate",
+      "from": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      },
+      "to": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          },
+          {
+            "role": "assistant",
+            "content": "Thanks for your question."
+          }
+        ],
+        "model": "example-model"
+      }
+    },
+    {
+      "id": "few_shot_added_chat",
+      "description": "A user/assistant example pair added before the question.",
+      "expected": "moderate",
+      "from": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      },
+      "to": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "Can I change my delivery address after ordering?"
+          },
+          {
+            "role": "assistant",
+            "content": "Yes, until the parcel ships. Open the order page and choose Change address."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      }
+    },
+    {
+      "id": "few_shot_content_changed",
+      "description": "One word of an example answer changed.",
+      "expected": "minor",
+      "from": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "Can I change my delivery address after ordering?"
+          },
+          {
+            "role": "assistant",
+            "content": "Yes, you can change it until the parcel ships from our warehouse. Open the order page in your account and choose Change address, then confirm the new address."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      },
+      "to": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "Can I change my delivery address after ordering?"
+          },
+          {
+            "role": "assistant",
+            "content": "Yes, you can change it until the parcel leaves from our warehouse. Open the order page in your account and choose Change address, then confirm the new address."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      }
+    },
+    {
+      "id": "few_shot_added_text",
+      "description": "An Example block added to a short text prompt: a large share of its words are new.",
+      "expected": "major",
+      "from": {
+        "template": "Summarise the following ticket for an on-call engineer in at most three sentences. Mention the affected component and the customer's main request, and leave out greetings and signatures.\n\nTicket:\n{{ticket}}",
+        "model": "example-model"
+      },
+      "to": {
+        "template": "Summarise the following ticket for an on-call engineer in at most three sentences. Mention the affected component and the customer's main request, and leave out greetings and signatures.\n\nExample:\nInput: The export button fails for large reports.\nOutput: Reporting export fails on large files; the customer needs the export fixed.\n\nTicket:\n{{ticket}}",
+        "model": "example-model"
+      }
+    },
+    {
+      "id": "format_phrase_removed",
+      "description": "\"return only\" removed from the instructions.",
+      "expected": "moderate",
+      "from": {
+        "template": "Summarise the following ticket for an on-call engineer in at most three sentences. Mention the affected component and the customer's main request, and leave out greetings and signatures.\n\nTicket:\n{{ticket}}\n\nReturn only the summary.",
+        "model": "example-model"
+      },
+      "to": {
+        "template": "Summarise the following ticket for an on-call engineer in at most three sentences. Mention the affected component and the customer's main request, and leave out greetings and signatures.\n\nTicket:\n{{ticket}}",
+        "model": "example-model"
+      }
+    },
+    {
+      "id": "model_swapped",
+      "description": "The model replaced.",
+      "expected": "major",
+      "from": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model"
+      },
+      "to": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model-large"
+      }
+    },
+    {
+      "id": "model_version_suffix",
+      "description": "A dated suffix of the model changed.",
+      "expected": "major",
+      "from": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model-2026-01"
+      },
+      "to": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model-2026-06"
+      }
+    },
+    {
+      "id": "temperature_zero_to_point_seven",
+      "description": "Temperature 0 to 0.7.",
+      "expected": "moderate",
+      "from": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model",
+        "params": {
+          "temperature": 0
+        }
+      },
+      "to": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model",
+        "params": {
+          "temperature": 0.7
+        }
+      }
+    },
+    {
+      "id": "temperature_small",
+      "description": "Temperature 0.2 to 0.3.",
+      "expected": "minor",
+      "from": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model",
+        "params": {
+          "temperature": 0.2
+        }
+      },
+      "to": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model",
+        "params": {
+          "temperature": 0.3
+        }
+      }
+    },
+    {
+      "id": "max_tokens_lowered",
+      "description": "max_tokens 1024 to 256.",
+      "expected": "moderate",
+      "from": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model",
+        "params": {
+          "max_tokens": 1024
+        }
+      },
+      "to": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model",
+        "params": {
+          "max_tokens": 256
+        }
+      }
+    },
+    {
+      "id": "max_tokens_raised",
+      "description": "max_tokens 256 to 1024.",
+      "expected": "minor",
+      "from": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model",
+        "params": {
+          "max_tokens": 256
+        }
+      },
+      "to": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model",
+        "params": {
+          "max_tokens": 1024
+        }
+      }
+    },
+    {
+      "id": "top_p_changed",
+      "description": "top_p 1.0 to 0.9.",
+      "expected": "minor",
+      "from": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model",
+        "params": {
+          "top_p": 1.0
+        }
+      },
+      "to": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model",
+        "params": {
+          "top_p": 0.9
+        }
+      }
+    },
+    {
+      "id": "config_key_changed",
+      "description": "A provider configuration key changed.",
+      "expected": "minor",
+      "from": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model",
+        "config": {
+          "region": "eu-west"
+        }
+      },
+      "to": {
+        "template": [
+          {
+            "role": "system",
+            "content": "You are a support assistant for {{product}}. Answer the customer's question in a friendly, concise tone. If you do not know the answer, say so and suggest contacting the support team. Never invent order numbers, prices or delivery dates."
+          },
+          {
+            "role": "user",
+            "content": "{{question}}"
+          }
+        ],
+        "model": "example-model",
+        "config": {
+          "region": "eu-central"
+        }
+      }
+    },
+    {
+      "id": "long_prompt_one_word",
+      "description": "A prompt of over 256 words with one word changed.",
+      "expected": "minor",
+      "from": {
+        "template": "Sentence 1 explains one part of the synthetic onboarding guide for new team members, including where to find the handbook and whom to ask. Sentence 2 explains one part of the synthetic onboarding guide for new team members, including where to find the handbook and whom to ask. Sentence 3 explains one part of the synthetic onboarding guide for new team members, including where to find the handbook and whom to ask. Sentence 4 explains one part of the synthetic onboarding guide for new team members, including where to find the handbook and whom to ask. Sentence 5 explains one part of the synthetic onboarding guide for new team members, including where to find the handbook and whom to ask. Sentence 6 explains one part of the synthetic onboarding guide for new team members, including where to find the handbook and whom to ask. Sentence 7 explains one part of the synthetic onboarding guide for new team members, including where to find the handbook and whom to ask. Sentence 8 explains one part of the synthetic onboarding guide for new team members, including where to find the handbook and whom to ask. Sentence 9 explains one part of the synthetic onboarding guide for new team members, including where to find the handbook and whom to ask. Sentence 10 explains one part of the synthetic onboarding guide for new team members, including where to find the handbook and whom to ask. Sentence 11 explains one part of the synthetic onboarding guide for new team members, including where to find the handbook and whom to ask. Sentence 12 explains one part of the synthetic onboarding guide for new team members, including where to find the handbook and whom to ask. Sentence 13 explains one part of the synthetic onboarding guide for new team members, including where to find the handbook and whom to ask. Sentence 14 explains one part of the synthetic onboarding guide for new team members, including where to find the handbook and whom to ask.\n\nQuestion: {{question}}",
+        "model": "example-model"
+      },
+      "to": {
+        "template": "Sentence 1 explains one part of the synthetic onboarding guide for new team members, including where to find the handbook and whom to ask. Sentence 2 explains one part of the synthetic onboarding guide for new team members, including where to find the handbook and whom to ask. Sentence 3 explains one part of the synthetic onboarding guide for new team members, including where to find the handbook and whom to ask. Sentence 4 explains one part of the synthetic onboarding guide for new team members, including where to find the handbook and whom to ask. Sentence 5 explains one part of the synthetic onboarding guide for new team members, including where to find the handbook and whom to ask. Sentence 6 explains one part of the synthetic onboarding guide for new team members, including where to find the handbook and whom to ask. Sentence 7 describes one part of the synthetic onboarding guide for new team members, including where to find the handbook and whom to ask. Sentence 8 explains one part of the synthetic onboarding guide for new team members, including where to find the handbook and whom to ask. Sentence 9 explains one part of the synthetic onboarding guide for new team members, including where to find the handbook and whom to ask. Sentence 10 explains one part of the synthetic onboarding guide for new team members, including where to find the handbook and whom to ask. Sentence 11 explains one part of the synthetic onboarding guide for new team members, including where to find the handbook and whom to ask. Sentence 12 explains one part of the synthetic onboarding guide for new team members, including where to find the handbook and whom to ask. Sentence 13 explains one part of the synthetic onboarding guide for new team members, including where to find the handbook and whom to ask. Sentence 14 explains one part of the synthetic onboarding guide for new team members, including where to find the handbook and whom to ask.\n\nQuestion: {{question}}",
+        "model": "example-model"
+      }
+    },
+    {
+      "id": "kind_changed",
+      "description": "A text prompt compared with a chat prompt.",
+      "expected": "major",
+      "from": {
+        "template": "Summarise the following ticket for an on-call engineer in at most three sentences. Mention the affected component and the customer's main request, and leave out greetings and signatures.\n\nTicket:\n{{ticket}}",
+        "model": "example-model"
+      },
+      "to": {
+        "template": [
+          {
+            "role": "user",
+            "content": "Summarise the following ticket for an on-call engineer in at most three sentences. Mention the affected component and the customer's main request, and leave out greetings and signatures.\n\nTicket:\n{{ticket}}"
+          }
+        ],
+        "model": "example-model"
+      }
+    }
+  ]
+}

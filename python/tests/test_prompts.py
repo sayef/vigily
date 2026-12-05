@@ -175,3 +175,20 @@ def test_eval_runs_other_runs_and_spans_link_to_prompt_versions(configured):
     traces = conn.call("GET", "/api/v1/traces")
     used = sorted((p["name"], p["version"]) for t in traces["rows"] for p in t.get("prompts", []))
     assert used == [("intents/classify", 1), ("intents/classify", 2), ("intents/classify", 2)]
+
+
+def test_diff_reports_how_much_a_version_changed(configured):
+    name = "drift/answer"
+    prompts.push(name, CHAT, model="example-model", labels=["production"])
+    changed = [dict(CHAT[0], content="You answer questions about {{product}}. Respond in JSON."), *CHAT[1:]]
+    prompts.push(name, changed, model="example-model-large")
+    d = prompts.diff(name)
+    assert (d["from"], d["to"], d["pair"]) == (1, 2, "label:production")
+    assert d["level"] == "major"
+    checks = {c["check"]: c for c in d["checks"]}
+    assert checks["parameters"]["findings"][0]["what"] == "model"
+    assert any(f["what"] == "format_phrase_added" for f in checks["structural"]["findings"])
+    assert d["summary"].endswith("not evaluated yet.")
+    assert d["blocks"][0]["message"] == "system"
+    same = prompts.diff(name, 2, 2)
+    assert same["level"] == "unchanged"

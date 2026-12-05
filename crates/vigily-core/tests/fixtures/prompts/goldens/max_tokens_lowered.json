@@ -1,0 +1,39 @@
+{
+  "name": "examples/support-answer",
+  "from": 1,
+  "to": 2,
+  "pair": "previous",
+  "level": "moderate",
+  "checks": [
+    {
+      "check": "structural",
+      "level": "unchanged",
+      "findings": []
+    },
+    {
+      "check": "text",
+      "level": "unchanged",
+      "token_distance": 0.0,
+      "changed_lines": 0
+    },
+    {
+      "check": "parameters",
+      "level": "moderate",
+      "findings": [
+        {
+          "what": "max_tokens",
+          "level": "moderate",
+          "key": "max_tokens",
+          "from": 1024,
+          "to": 256
+        }
+      ]
+    }
+  ],
+  "summary": "examples/support-answer v1 → v2 (previous version): moderate change; max_tokens 1024 → 256; not evaluated yet.",
+  "explanation": [
+    "max_tokens 1024 → 256; longer answers may be cut off."
+  ],
+  "computed_at": 0,
+  "config_digest": "aafdeb9e4de4c43b"
+}

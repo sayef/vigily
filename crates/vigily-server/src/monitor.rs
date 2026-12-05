@@ -171,6 +171,9 @@ async fn check_suite(
                 experiment: suite.experiment.clone(),
                 suite_name: Some(label.clone()),
                 consecutive: Some(streak),
+                prompt: None,
+                prompt_versions: None,
+                prompt_drift: None,
             },
         )
         .await as usize;
@@ -229,6 +232,9 @@ async fn check_suite(
                 experiment: suite.experiment.clone(),
                 suite_name: Some(label.clone()),
                 consecutive: Some(drift::data_streak(&data, &run.run_id, &f.feature)),
+                prompt: None,
+                prompt_versions: None,
+                prompt_drift: None,
             },
         )
         .await as usize;

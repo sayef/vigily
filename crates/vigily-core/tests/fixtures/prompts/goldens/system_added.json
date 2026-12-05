@@ -1,0 +1,42 @@
+{
+  "name": "examples/support-answer",
+  "from": 1,
+  "to": 2,
+  "pair": "previous",
+  "level": "major",
+  "checks": [
+    {
+      "check": "structural",
+      "level": "major",
+      "findings": [
+        {
+          "what": "variable_added",
+          "level": "moderate",
+          "detail": "product"
+        },
+        {
+          "what": "system_added",
+          "level": "major"
+        }
+      ]
+    },
+    {
+      "check": "text",
+      "level": "unchanged",
+      "token_distance": 0.0,
+      "changed_lines": 0
+    },
+    {
+      "check": "parameters",
+      "level": "unchanged",
+      "findings": []
+    }
+  ],
+  "summary": "examples/support-answer v1 → v2 (previous version): major change; a system message was added; not evaluated yet.",
+  "explanation": [
+    "A system message was added.",
+    "Variable {{product}} was added; callers that do not pass it fail."
+  ],
+  "computed_at": 0,
+  "config_digest": "aafdeb9e4de4c43b"
+}

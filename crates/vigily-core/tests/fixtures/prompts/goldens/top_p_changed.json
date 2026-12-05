@@ -1,0 +1,39 @@
+{
+  "name": "examples/support-answer",
+  "from": 1,
+  "to": 2,
+  "pair": "previous",
+  "level": "minor",
+  "checks": [
+    {
+      "check": "structural",
+      "level": "unchanged",
+      "findings": []
+    },
+    {
+      "check": "text",
+      "level": "unchanged",
+      "token_distance": 0.0,
+      "changed_lines": 0
+    },
+    {
+      "check": "parameters",
+      "level": "minor",
+      "findings": [
+        {
+          "what": "param",
+          "level": "minor",
+          "key": "top_p",
+          "from": 1.0,
+          "to": 0.9
+        }
+      ]
+    }
+  ],
+  "summary": "examples/support-answer v1 → v2 (previous version): minor change; top_p 1.0 → 0.9; not evaluated yet.",
+  "explanation": [
+    "top_p 1.0 → 0.9."
+  ],
+  "computed_at": 0,
+  "config_digest": "aafdeb9e4de4c43b"
+}

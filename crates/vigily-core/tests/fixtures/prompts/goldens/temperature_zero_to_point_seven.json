@@ -1,0 +1,39 @@
+{
+  "name": "examples/support-answer",
+  "from": 1,
+  "to": 2,
+  "pair": "previous",
+  "level": "moderate",
+  "checks": [
+    {
+      "check": "structural",
+      "level": "unchanged",
+      "findings": []
+    },
+    {
+      "check": "text",
+      "level": "unchanged",
+      "token_distance": 0.0,
+      "changed_lines": 0
+    },
+    {
+      "check": "parameters",
+      "level": "moderate",
+      "findings": [
+        {
+          "what": "temperature",
+          "level": "moderate",
+          "key": "temperature",
+          "from": 0,
+          "to": 0.7
+        }
+      ]
+    }
+  ],
+  "summary": "examples/support-answer v1 → v2 (previous version): moderate change; temperature 0 → 0.7; not evaluated yet.",
+  "explanation": [
+    "temperature 0 → 0.7."
+  ],
+  "computed_at": 0,
+  "config_digest": "aafdeb9e4de4c43b"
+}

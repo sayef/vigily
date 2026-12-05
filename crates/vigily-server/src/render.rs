@@ -1,9 +1,15 @@
 //! What each kind of channel receives: one [`Message`] rendered as a Slack Block Kit message, a
 //! Teams Adaptive Card, a Discord embed, vigily's webhook document or an e-mail.
+//!
+//! A prompt drift alert adds a prompt section: the name and versions, the label or pair compared,
+//! the level or behavioural verdict, at most three explanation lines and a link to the diff. The
+//! template text is never part of a message: prompts can be confidential, and a receiver that
+//! needs it fetches the diff with a token.
 
 use serde_json::{json, Value};
 use vigily_api::evals::{Alert, AlertKind, Severity};
 use vigily_api::notifications::{ChannelKind, WebhookAlert, WebhookPayload};
+use vigily_api::prompt_drift::{BehaviourVerdict, DriftLevel};
 
 /// An alert as people read it, whatever the channel.
 #[derive(Clone, Debug, PartialEq)]
@@ -27,6 +33,46 @@ pub struct Message {
     /// The alert's page in the web app, when the engine knows its address.
     pub link: Option<String>,
     pub test: bool,
+    /// Prompt drift alerts: what changed.
+    pub prompt: Option<PromptSection>,
+}
+
+/// The prompt part of a prompt drift message.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PromptSection {
+    pub name: String,
+    pub from: u32,
+    pub to: u32,
+    /// `previous`, `label:production`, `cumulative`.
+    pub pair: String,
+    pub level: Option<DriftLevel>,
+    pub behaviour: Option<BehaviourVerdict>,
+    /// At most three lines.
+    pub explanation: Vec<String>,
+}
+
+impl PromptSection {
+    /// `support/answer v7 → v8`.
+    pub fn versions(&self) -> String {
+        format!("{} v{} → v{}", self.name, self.from, self.to)
+    }
+
+    /// `production`, `previous version`, `cumulative`.
+    pub fn compared_with(&self) -> String {
+        match self.pair.as_str() {
+            "previous" => "previous version".into(),
+            p => p.strip_prefix("label:").unwrap_or(p).to_string(),
+        }
+    }
+
+    /// `regressed`, or `not evaluated yet`.
+    pub fn behaviour_text(&self) -> String {
+        match self.behaviour {
+            Some(BehaviourVerdict::NoChange) => "no change".into(),
+            Some(b) => b.as_str().into(),
+            None => "not evaluated yet".into(),
+        }
+    }
 }
 
 fn kind_name(k: AlertKind) -> &'static str {
@@ -34,6 +80,8 @@ fn kind_name(k: AlertKind) -> &'static str {
         AlertKind::BehaviourDrift => "behaviour_drift",
         AlertKind::DataDrift => "data_drift",
         AlertKind::ScheduleFailed => "schedule_failed",
+        AlertKind::PromptDrift => "prompt_drift",
+        AlertKind::Unknown => "unknown",
     }
 }
 
@@ -42,6 +90,8 @@ fn kind_label(k: AlertKind) -> &'static str {
         AlertKind::BehaviourDrift => "Evaluation regression",
         AlertKind::DataDrift => "Data drift",
         AlertKind::ScheduleFailed => "Schedule failed",
+        AlertKind::PromptDrift => "Prompt change",
+        AlertKind::Unknown => "Alert",
     }
 }
 
@@ -61,15 +111,41 @@ pub fn segment(s: &str) -> String {
 impl Message {
     /// The message of `alert`, linking into the web app at `base` (without a trailing slash).
     pub fn of(alert: &Alert, base: Option<&str>) -> Self {
-        let path = match (&alert.suite, &alert.schedule, alert.kind) {
-            (_, Some(s), AlertKind::ScheduleFailed) => format!("/schedules/{}", segment(s)),
-            (Some(k), _, _) => format!("/drift/{}", segment(k)),
+        let prompt = match (&alert.prompt, alert.prompt_versions, &alert.prompt_drift) {
+            (Some(name), Some(v), Some(d)) => Some(PromptSection {
+                name: name.clone(),
+                from: v.from,
+                to: v.to,
+                pair: d.pair.clone(),
+                level: d.level,
+                behaviour: d.behaviour,
+                explanation: d.explanation.iter().take(3).cloned().collect(),
+            }),
+            _ => None,
+        };
+        let path = match (&alert.suite, &alert.schedule, alert.kind, &prompt) {
+            (_, _, AlertKind::PromptDrift, Some(p)) => format!(
+                "/prompts/{}/diff?from={}&to={}",
+                segment(&p.name),
+                p.from,
+                p.to
+            ),
+            (_, Some(s), AlertKind::ScheduleFailed, _) => format!("/schedules/{}", segment(s)),
+            (Some(k), _, _, _) => format!("/drift/{}", segment(k)),
             _ => "/alerts".to_string(),
+        };
+        let kind_label = match (&prompt, alert.kind) {
+            (Some(p), AlertKind::PromptDrift)
+                if p.behaviour == Some(BehaviourVerdict::Regressed) =>
+            {
+                "Prompt regression"
+            }
+            _ => kind_label(alert.kind),
         };
         Message {
             alert_id: alert.id.clone(),
             kind: kind_name(alert.kind).into(),
-            kind_label: kind_label(alert.kind).into(),
+            kind_label: kind_label.into(),
             severity: match alert.severity {
                 Severity::Warning => "warning".into(),
                 Severity::Critical => "critical".into(),
@@ -83,6 +159,7 @@ impl Message {
             dedupe: alert.dedupe.clone(),
             link: base.map(|b| format!("{}{path}", b.trim_end_matches('/'))),
             test: false,
+            prompt,
         }
     }
 
@@ -104,6 +181,7 @@ impl Message {
             dedupe: format!("test/{now}"),
             link: base.map(|b| format!("{}/alerts", b.trim_end_matches('/'))),
             test: true,
+            prompt: None,
         }
     }
 
@@ -144,8 +222,23 @@ impl Message {
         if let Some(s) = &self.schedule {
             f.push(("Schedule", s.clone()));
         }
+        if let Some(p) = &self.prompt {
+            f.push(("Prompt", p.versions()));
+            f.push(("Compared with", p.compared_with()));
+            if let Some(l) = p.level {
+                f.push(("Level", l.as_str().into()));
+            }
+            f.push(("Behaviour", p.behaviour_text()));
+        }
         f.push(("Time", self.time()));
         f
+    }
+
+    /// The explanation lines of a prompt drift alert.
+    pub fn explanation(&self) -> &[String] {
+        self.prompt
+            .as_ref()
+            .map_or(&[], |p| p.explanation.as_slice())
     }
 
     /// `[vigily] Critical: <title>`.
@@ -156,6 +249,12 @@ impl Message {
     /// The plain-text form (e-mail).
     pub fn text(&self) -> String {
         let mut s = format!("{}\n\n{}\n\n", self.title, self.detail);
+        for l in self.explanation() {
+            s.push_str(&format!("- {l}\n"));
+        }
+        if !self.explanation().is_empty() {
+            s.push('\n');
+        }
         for (k, v) in self.facts() {
             s.push_str(&format!("{k}: {v}\n"));
         }
@@ -189,10 +288,20 @@ impl Message {
             .as_ref()
             .map(|l| format!("<p><a href=\"{}\">Open in vigily</a></p>", e(l)))
             .unwrap_or_default();
+        let lines: String = if self.explanation().is_empty() {
+            String::new()
+        } else {
+            let items: String = self
+                .explanation()
+                .iter()
+                .map(|l| format!("<li>{}</li>", e(l)))
+                .collect();
+            format!("<ul>{items}</ul>")
+        };
         format!(
             "<!doctype html><html><body style=\"font-family:sans-serif;font-size:14px;color:#111\">\
              <p style=\"color:{color};font-weight:600;margin:0 0 4px\">{}</p>\
-             <h2 style=\"margin:0 0 12px;font-size:18px\">{}</h2><p>{}</p>\
+             <h2 style=\"margin:0 0 12px;font-size:18px\">{}</h2><p>{}</p>{lines}\
              <table style=\"border-collapse:collapse\">{rows}</table>{link}</body></html>",
             e(self.severity_label()),
             e(&self.title),
@@ -217,6 +326,19 @@ impl Message {
                 created_at: self.created_at,
                 time: self.rfc3339(),
                 dedupe: self.dedupe.clone(),
+                prompt: self.prompt.as_ref().map(|p| p.name.clone()),
+                from_version: self.prompt.as_ref().map(|p| p.from),
+                to_version: self.prompt.as_ref().map(|p| p.to),
+                level: self
+                    .prompt
+                    .as_ref()
+                    .and_then(|p| p.level)
+                    .map(|l| l.as_str().into()),
+                behaviour: self
+                    .prompt
+                    .as_ref()
+                    .and_then(|p| p.behaviour)
+                    .map(|b| b.as_str().into()),
             },
             url: self.link.clone(),
         }
@@ -238,6 +360,17 @@ impl Message {
             json!({"type": "section", "text": {"type": "mrkdwn", "text": format!("{emoji} {}", clip(&slack_escape(&self.detail), 2900))}}),
             json!({"type": "section", "fields": fields.into_iter().take(10).collect::<Vec<_>>()}),
         ];
+        if !self.explanation().is_empty() {
+            let text: Vec<String> = self
+                .explanation()
+                .iter()
+                .map(|l| format!("• {}", slack_escape(l)))
+                .collect();
+            blocks.insert(
+                2,
+                json!({"type": "section", "text": {"type": "mrkdwn", "text": clip(&text.join("\n"), 2900)}}),
+            );
+        }
         if let Some(l) = &self.link {
             blocks.push(json!({"type": "actions", "elements": [
                 {"type": "button", "text": {"type": "plain_text", "text": "Open in vigily"}, "url": l}
@@ -267,6 +400,19 @@ impl Message {
                 {"type": "FactSet", "facts": facts},
             ],
         });
+        if !self.explanation().is_empty() {
+            let text: Vec<String> = self
+                .explanation()
+                .iter()
+                .map(|l| format!("- {l}"))
+                .collect();
+            if let Some(body) = card["body"].as_array_mut() {
+                body.insert(
+                    3,
+                    json!({"type": "TextBlock", "text": text.join("\r"), "wrap": true}),
+                );
+            }
+        }
         if let Some(l) = &self.link {
             card["actions"] =
                 json!([{"type": "Action.OpenUrl", "title": "Open in vigily", "url": l}]);
@@ -288,9 +434,13 @@ impl Message {
             .filter(|(k, _)| *k != "Time")
             .map(|(k, v)| json!({"name": k, "value": clip(v, 1024), "inline": true}))
             .collect();
+        let mut description = self.detail.clone();
+        for l in self.explanation() {
+            description.push_str(&format!("\n• {l}"));
+        }
         let mut embed = json!({
             "title": clip(&self.title, 256),
-            "description": clip(&self.detail, 4000),
+            "description": clip(&description, 4000),
             "color": if self.severity == "critical" { 0xB4_23_18 } else { 0xB5_47_08 },
             "fields": fields,
             "timestamp": self.rfc3339(),
@@ -344,4 +494,104 @@ fn escape_html(s: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&#39;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vigily_api::prompt_drift::{PromptAlert, VersionPair};
+
+    fn prompt_alert() -> Alert {
+        Alert {
+            id: "00001796000000000000-abcdef".into(),
+            kind: AlertKind::PromptDrift,
+            severity: Severity::Critical,
+            title: "support/answer v8: major change against production v7".into(),
+            detail: "support/answer v7 → v8 (production): major change; variable {{tone}} was \
+                     removed; not evaluated yet."
+                .into(),
+            suite: None,
+            run_id: None,
+            schedule: None,
+            created_at: 1_796_000_000_000_000,
+            acknowledged_at: None,
+            dedupe: "prompt/support/answer/7->8/static".into(),
+            delivered: None,
+            deliveries: None,
+            experiment: None,
+            suite_name: None,
+            consecutive: None,
+            prompt: Some("support/answer".into()),
+            prompt_versions: Some(VersionPair { from: 7, to: 8 }),
+            prompt_drift: Some(PromptAlert {
+                pair: "label:production".into(),
+                level: Some(DriftLevel::Major),
+                behaviour: None,
+                summary: String::new(),
+                explanation: vec![
+                    "Variable {{tone}} was removed; callers that pass it now lose it.".into(),
+                    "System message rewritten: 18 % of its words changed.".into(),
+                    "top_p 1.0 → 0.9.".into(),
+                ],
+            }),
+        }
+    }
+
+    #[test]
+    fn prompt_alerts_carry_a_prompt_section_in_every_channel() {
+        let m = Message::of(&prompt_alert(), Some("https://vigily.example.com/"));
+        assert_eq!(m.kind, "prompt_drift");
+        assert_eq!(
+            m.link.as_deref(),
+            Some("https://vigily.example.com/prompts/support%2Fanswer/diff?from=7&to=8")
+        );
+        let facts = m.facts();
+        assert!(facts.contains(&("Prompt", "support/answer v7 → v8".into())));
+        assert!(facts.contains(&("Compared with", "production".into())));
+        assert!(facts.contains(&("Behaviour", "not evaluated yet".into())));
+        let slack = m.slack().to_string();
+        assert!(slack.contains("• top_p 1.0 → 0.9."), "{slack}");
+        let teams = m.teams().to_string();
+        assert!(teams.contains("- Variable {{tone}} was removed"), "{teams}");
+        let discord = m.discord().to_string();
+        assert!(discord.contains("• System message rewritten"), "{discord}");
+        assert!(m.text().contains("- top_p 1.0 → 0.9.\n"));
+        assert!(m.html().contains("<li>top_p 1.0 → 0.9.</li>"));
+        let hook = serde_json::to_value(m.webhook()).unwrap();
+        assert_eq!(hook["alert"]["prompt"], "support/answer");
+        assert_eq!(hook["alert"]["from_version"], 7);
+        assert_eq!(hook["alert"]["to_version"], 8);
+        assert_eq!(hook["alert"]["level"], "major");
+        assert!(hook["alert"].get("behaviour").is_none());
+    }
+
+    #[test]
+    fn a_regression_is_labelled_as_one() {
+        let mut a = prompt_alert();
+        if let Some(d) = a.prompt_drift.as_mut() {
+            d.behaviour = Some(BehaviourVerdict::Regressed);
+        }
+        let m = Message::of(&a, None);
+        assert_eq!(m.kind_label, "Prompt regression");
+        let hook = serde_json::to_value(m.webhook()).unwrap();
+        assert_eq!(hook["alert"]["behaviour"], "regressed");
+    }
+
+    #[test]
+    fn other_alerts_have_no_prompt_fields() {
+        let mut a = prompt_alert();
+        a.kind = AlertKind::BehaviourDrift;
+        a.prompt = None;
+        a.prompt_versions = None;
+        a.prompt_drift = None;
+        a.suite = Some("916d93593f1a".into());
+        let m = Message::of(&a, Some("http://localhost:5800"));
+        assert!(m.prompt.is_none());
+        let hook = serde_json::to_value(m.webhook()).unwrap();
+        assert!(hook["alert"].get("prompt").is_none());
+        assert_eq!(
+            m.link.as_deref(),
+            Some("http://localhost:5800/drift/916d93593f1a")
+        );
+    }
 }

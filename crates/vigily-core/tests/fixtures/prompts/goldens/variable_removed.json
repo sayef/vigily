@@ -1,0 +1,47 @@
+{
+  "name": "examples/support-answer",
+  "from": 1,
+  "to": 2,
+  "pair": "previous",
+  "level": "major",
+  "checks": [
+    {
+      "check": "structural",
+      "level": "major",
+      "findings": [
+        {
+          "what": "variable_removed",
+          "level": "major",
+          "detail": "product"
+        }
+      ]
+    },
+    {
+      "check": "text",
+      "level": "minor",
+      "token_distance": 0.0417,
+      "changed_lines": 2,
+      "message": "system",
+      "messages": [
+        {
+          "message": "system",
+          "level": "minor",
+          "token_distance": 0.0417,
+          "changed_lines": 2
+        }
+      ]
+    },
+    {
+      "check": "parameters",
+      "level": "unchanged",
+      "findings": []
+    }
+  ],
+  "summary": "examples/support-answer v1 → v2 (previous version): major change; variable {{product}} was removed; not evaluated yet.",
+  "explanation": [
+    "Variable {{product}} was removed; callers that pass it now lose it.",
+    "System message edited: 4 % of its words changed."
+  ],
+  "computed_at": 0,
+  "config_digest": "aafdeb9e4de4c43b"
+}

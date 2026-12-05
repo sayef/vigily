@@ -1,0 +1,40 @@
+{
+  "name": "support/answer",
+  "steps": [
+    {
+      "from": 1,
+      "to": 2,
+      "token_distance": 0.0213,
+      "level": "minor"
+    },
+    {
+      "from": 2,
+      "to": 3,
+      "token_distance": 0.0,
+      "level": "unchanged"
+    },
+    {
+      "from": 3,
+      "to": 4,
+      "token_distance": 0.1842,
+      "level": "moderate"
+    }
+  ],
+  "quantiles": {
+    "max": 0.1842,
+    "p50": 0.1027,
+    "p75": 0.1435,
+    "p90": 0.1679,
+    "p95": 0.1761
+  },
+  "thresholds": {
+    "text_moderate": 0.05,
+    "text_major": 0.25,
+    "temperature": 0.3
+  },
+  "levels": {
+    "minor": 1,
+    "moderate": 1,
+    "unchanged": 1
+  }
+}
