@@ -6,6 +6,12 @@ All notable changes to vigily are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- The web app's prompt page shows what linked schedules did for each version: started, pending,
+  superseded by a later version, first version or not started, with each schedule linked to its
+  run when one started, and the engine's note.
+
 ### Fixed
 
 - `POST /api/v1/schedules/{name}/run` (and `vigily schedules run`) no longer starts a schedule that

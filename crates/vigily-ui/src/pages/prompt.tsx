@@ -12,7 +12,7 @@ import { Kbd } from "@/components/ui/kbd";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip } from "@/components/ui/tooltip";
-import { ApiError, type Json, type Prompt, promptApi, type PromptDrift, type PromptEvent, type PromptLinks, type PromptVersion, type PromptVersionSummary } from "@/lib/api";
+import { ApiError, type Json, type Prompt, promptApi, type PromptDrift, type LinkedState, type LinkedVersion, type PromptEvent, type PromptLinks, type PromptVersion, type PromptVersionSummary } from "@/lib/api";
 import { useCrumbs } from "@/lib/crumbs";
 import { ago, integer, num, utc } from "@/lib/format";
 import { useTitle } from "@/lib/hooks";
@@ -282,6 +282,7 @@ function Versions({ name, prompt, versions, links }: { name: string; prompt: Pro
                     <span>{[c.eval_runs && `${c.eval_runs} eval ${c.eval_runs === 1 ? "run" : "runs"}`, c.traces && `${integer(c.traces)} traces`].filter(Boolean).join(", ")}</span>
                   )}
                 </p>
+                {v.linked && <LinkedLine linked={v.linked} />}
                 {moves.length > 0 && (
                   <ul className="mt-1 text-sm text-muted-foreground">
                     {moves.map((m, j) => (
@@ -319,6 +320,52 @@ function Versions({ name, prompt, versions, links }: { name: string; prompt: Pro
         })}
       </ol>
       {events.isError && <p className="py-3 text-sm text-danger">Label history could not be loaded: {(events.error as Error).message}</p>}
+    </div>
+  );
+}
+
+const LINKED: Record<LinkedState, string> = {
+  started: "started",
+  pending: "pending",
+  superseded: "superseded",
+  first_version: "first version",
+  not_started: "not started",
+};
+
+const linkedText = (state: LinkedState, by?: number) => (state === "superseded" && by ? `superseded by v${by}` : LINKED[state] ?? state);
+
+/** What the prompt's linked schedules did for one version: the state, each schedule (linked to
+ * its run when one started) and the engine's note. */
+function LinkedLine({ linked }: { linked: LinkedVersion }) {
+  const overall = linkedText(linked.state, linked.superseded_by);
+  const link = "inline-flex min-h-6 items-center font-mono text-[12.5px] underline-offset-4 hover:text-foreground pointer-coarse:min-h-11";
+  return (
+    <div className="mt-1 text-sm">
+      <p className="flex flex-wrap items-baseline gap-x-2">
+        <span className="text-faint">Linked schedules</span>
+        <span className={cn("font-semibold", linked.state === "not_started" && "text-warning")}>{overall}</span>
+        {linked.schedules.map((x, i) => {
+          const own = linkedText(x.state, x.superseded_by);
+          return (
+            <span key={x.schedule} className="inline-flex items-baseline gap-x-1.5">
+              {x.run ? (
+                <Tooltip content={`Open run ${x.run}`}>
+                  <Link to={`/schedules/${encodeURIComponent(x.schedule)}?run=${encodeURIComponent(x.run)}`} className={cn(link, "underline")}>
+                    {x.schedule}
+                  </Link>
+                </Tooltip>
+              ) : (
+                <Link to={`/schedules/${encodeURIComponent(x.schedule)}`} className={cn(link, "hover:underline")}>
+                  {x.schedule}
+                </Link>
+              )}
+              {own !== overall && <span className="text-muted-foreground">{own}</span>}
+              {i < linked.schedules.length - 1 && <span className="-ml-1.5 text-faint">,</span>}
+            </span>
+          );
+        })}
+      </p>
+      {linked.note && <p className="text-muted-foreground [overflow-wrap:anywhere]">{linked.note}</p>}
     </div>
   );
 }
