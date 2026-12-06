@@ -168,6 +168,36 @@ All notable changes to vigily are documented here. The format follows
 - Imported prompt versions answer `resolved` and `upstream_deleted`, and prompt heads
   `upstream_deleted`; version deletions at the source are written to the audit trail as
   `prompt.upstream_deleted`.
+- Trace and score imports from Langfuse, off by default (`import.traces`, `import.scores` on a
+  connector). Generations that used a prompt (`GET /api/public/v2/observations`, cursor pages of
+  1 000; the page-numbered v1 endpoint for self-hosted Langfuse before v3) become traces with
+  `source: langfuse` and ids `lf_<upstream id>`, linked to the imported prompt version, with model,
+  token usage, latency, Langfuse's cost (`langfuse.cost`), model parameters and metadata. They pass
+  the engine's payload policy like any trace (of `import.project`, else the strictest configured);
+  inputs and outputs are not requested unless `import.payloads` is set. Their scores (`GET
+  /api/public/v3/scores`, or v2 by page) become trace scores; comments are not imported. Imports
+  are idempotent, start 30 days back, re-read the last five minutes of each window, and stay within
+  `max_requests_per_minute` (20 by default, under Langfuse Cloud's Hobby limit of 30): requests are
+  spaced evenly, one sync sends at most that many, and a larger import continues at the next sync.
+  Connector status adds `imports` and the totals `traces`, `spans` and `scores`; the log adds
+  entries of kind `import`; `vigily connectors add|edit` take `--import-traces`, `--import-scores`,
+  `--import-payloads`, `--import-project` and `--max-requests-per-minute`.
+- Trace scores: `POST /api/v1/traces/scores` (`ingest`) and `vigily.tracing.score(span, name,
+  value)` attach numbers, pass/fail or categories to a finished trace, idempotent by id (or by
+  trace, span and name). `GET /api/v1/traces/{id}` answers them; deleting a trace deletes them.
+- Output descriptors on LLM spans: output length in tokens, refusal (a phrase list), JSON validity
+  and JSON-schema validity against the prompt version's `response_format`, the number of tool calls
+  and the mix of tools. They are computed before the payload policy and kept in every mode.
+- Production evidence for prompt drift. When a watched label moves from one version to another,
+  the scores of production traces (sent or imported, belonging to no run) in the 7 days before and
+  after the move are compared by the Mann–Whitney U test with Benjamini–Hochberg across scores,
+  when no prompt suite evaluated both versions: a `behaviour` check with `source: traces`, the same
+  verdicts and alerts as prompt suites, `insufficient` below 50 scored traces a window, and a
+  sentence in its explanation saying the comparison is observational. The output descriptors of the
+  same windows are compared as data drift (PSI and Kolmogorov–Smirnov, Jensen–Shannon and
+  chi-squared, Benjamini–Hochberg) in an `outputs` check; a descriptor that drifted sends one
+  `prompt_drift` warning. The prompt settings add `trace_window_days` and `min_traces`, and `GET
+  /api/v1/prompts/{name}/outputs` summarises each version's descriptors and scores.
 
 ### Deprecated
 
