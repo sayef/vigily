@@ -100,10 +100,10 @@ sent twice replaces points instead of adding them. A write to a deleted run is a
 | `GET /api/v1/runs/{id}/items` | read | an evaluation run's items with outputs, scores and labels |
 | `GET /api/v1/runs/{id}/results` | read | an evaluation run's stored results |
 | `GET /api/v1/suites` | read | evaluation suites (dataset and evaluator combinations) |
-| `GET /api/v1/suites/{key}` | read | a suite's history, baseline and drift |
+| `GET /api/v1/suites/{key}` | read | a suite's history, baseline and drift, and `trends`: slow drift by score with its change points and alarms ([slow drift](drift.md#slow-drift)) |
 | `GET /api/v1/suites/{key}/data-drift` | read | input drift of a suite's features |
 | `PUT /api/v1/suites/{key}/baseline` | admin | sets or clears a suite's baseline run |
-| `GET /api/v1/alerts` | read | drift alerts |
+| `GET /api/v1/alerts` | read | drift alerts; a slow drift's carries `trend: true` and `change_point: {run_id, created_at, version?}` |
 | `POST /api/v1/alerts/{id}` | admin | `{acknowledged}` → the alert |
 
 ## Schedules
@@ -147,6 +147,7 @@ newest version and cannot be set. The `vigily prompts` commands use these routes
 | `GET /api/v1/prompts/{name}/diff?from=&to=` | read | the drift verdict of two versions with the side-by-side `blocks` |
 | `GET /api/v1/prompts/{name}/drift` | read | `{name, verdicts}`: every verdict computed for the prompt, newest `to` first |
 | `GET /api/v1/prompts/{name}/calibration` | read | `{name, steps, quantiles, thresholds, levels}`: the text distance of each step of the history |
+| `GET /api/v1/prompts/{name}/trends` | read | `{name, suites}`: per prompt suite `{key, experiment?, dataset?, trends}`, slow drift of each score across versions ([slow drift](drift.md#slow-drift)); shifts add `from_version` and `to_version` |
 | `GET /api/v1/prompts/settings` | read | the drift settings (below) |
 | `PUT /api/v1/prompts/settings` | admin | the whole settings with the `version` read → the saved settings; 409 when they changed since |
 | `GET /api/v1/prompts/settings/embeddings` | read | the embeddings provider of the semantic check: `{provider, enabled, url?, model?, model_digest?, api_key, calibration?, thresholds?, thresholds_from?, cached_vectors, cache_limit}`; `api_key` is a secret state, never the key |

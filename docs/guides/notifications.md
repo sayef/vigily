@@ -78,6 +78,16 @@ most three explanation lines and a link to the diff. Template text is never part
 prompts can be confidential, and a receiver that needs the text fetches the diff with a token. The
 webhook document adds `prompt`, `from_version`, `to_version`, `level` and `behaviour`.
 
+### Slow drift alerts
+
+A slow drift ([Slow drift](drift.md#slow-drift)) is a `behaviour_drift` alert whose kind reads "Slow
+drift": a score moved a little with every run until a CUSUM crossed its limit. Every channel shows
+the change point (the first run after the change) next to the run that crossed the limit; for a
+prompt suite the prompt too, and the link goes to the prompt instead of the suite. The webhook
+document adds `trend: true` and `change_run`, and `prompt` for a prompt suite. Routing rules match it
+as `behaviour_drift`, and its `consecutive` is the number of runs from the change point to the
+alarm.
+
 ### Webhook
 
 A `webhook` channel posts vigily's own JSON document to any HTTP endpoint: a pager, a chat bot, an
