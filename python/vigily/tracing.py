@@ -173,6 +173,15 @@ def configure(
         _target = None
 
 
+def _reset_target() -> None:
+    """Sends the spans already queued to the engine they were meant for, then forgets that engine,
+    so the next span finds it again from the current settings (after :func:`vigily.configure`)."""
+    global _target
+    flush()
+    with _lock:
+        _target = None
+
+
 def set_redactor(fn: Redactor | None) -> None:
     """Calls ``fn`` on every finished span (a dict with ``name``, ``kind``, ``input``, ``output``,
     ``error``, ``attributes``, ...) before it is queued. Return the span, changed as needed, or

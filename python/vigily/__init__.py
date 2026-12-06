@@ -109,9 +109,14 @@ def configure(
     (``VIGILY_PROJECT``; the run's experiment otherwise). ``offline=True`` (``VIGILY_OFFLINE=1``)
     never contacts an engine: batches go to the spool, for ``vigily sync`` to send later.
 
-    Runs already started keep the engine they started with.
+    Runs already started keep the engine they started with. Spans already queued go to the engine
+    they were meant for; later spans go to the new one.
     """
     _config.configure(url=url, token=token, project=project, offline=offline)
+    if url is not None or token is not None or offline is not None:
+        from vigily import tracing
+
+        tracing._reset_target()
 
 
 def flush(timeout: float | None = None) -> bool:
