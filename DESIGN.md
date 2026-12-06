@@ -344,6 +344,32 @@ exclusion a lasting regression becomes the baseline within a week and stops bein
 a regression keeps being reported until someone fixes the target or pins a new baseline. This needs a
 forward pass over a suite's history, which also gives the chart its per-run verdicts.
 
+I kept `alpha = 0.01` for each test and put Benjamini–Hochberg on top of it, rather than moving to a
+corrected 0.05: correction only ever removes alerts, so the upgrade could be described as "fewer,
+better-founded alerts" and nothing else. `q = 0.10` because an alert is a reason to look, and a
+known share of false alarms is acceptable there; Holm's method for gates, because a gate is a
+promise that the run did not get worse on that score, and a false discovery rate does not bound
+the chance of breaking it.
+
+**Segments.** A regression in one part of the data can vanish in the average: German answers drop
+8 points, English ones hold, and the score falls by 4. With `segment_by`, each score is also
+compared within each value of an item metadata key, in segments of at least 20 matched items. The
+p-values of every segment and score of the run are corrected together, because a search over
+segments multiplies the tests quickly, and an uncorrected one would find a "regressed" segment in
+almost every run. A drifted segment makes its score drift and names itself in the verdict.
+
+**Slow drift.** A rolling baseline follows a score that falls a little with every run: each drop
+stays under the minimum effect, the baseline moves with it, and nothing counts as drift. Each
+score's per-run means also feed a one-sided tabular CUSUM toward worse, against the suite's pinned
+runs or its first 7 runs (again after each alarm). σ is the reference runs' standard deviation,
+floored at a quarter of the minimum effect; the allowance is half the minimum effect and the limit
+5σ. I take the allowance from the minimum effect rather than one run's minimum detectable effect:
+the MDE measures the noise of items within a run, while the CUSUM works on run means, whose spread
+σ already standardises. The floor matters for deterministic evaluations, whose runs barely vary:
+without it, a dip of a fraction of the minimum effect would cross a limit of nearly 0. An alarm
+estimates the change point (the first run after the sum last left 0) and waits for the run's own
+test, so one drift sends one alert.
+
 Non-finite scores are left out. Data drift compares a run's sampled input features (up to 5 000
 values each) with its baseline runs' pooled samples: numeric features by PSI on quantile bins of the
 baseline (stable < 0.1 ≤ moderate < 0.2 ≤ drift; about 20 values per bin of the smaller sample, at
@@ -366,9 +392,11 @@ alert once per drifted run and score or feature, carrying how many runs in a row
 routing rule can hold drift back until it persists (`consecutive`, my answer to testing again on
 every run, in place of online false discovery control), and once per scheduled run whose last attempt
 failed. A failure in one suite is logged and does not stop the others. `evaluate()` writes all
-results and features to storage before it marks the run finished. Webhook deliveries are retried
-twice, do not follow redirects, and record the outcome without overwriting an acknowledgement. Alerts appear in the web
-app and, when `alerts.webhook` is set, are posted there as JSON.
+results and features to storage before it marks the run finished. Alerts appear in the web app,
+and routing rules send them to notification channels (Slack, Microsoft Teams, Discord, signed
+webhooks, e-mail). Deliveries are retried with back-off, survive a restart, are rate-limited per
+channel, do not follow redirects, and record the outcome without overwriting an acknowledgement.
+Channel secrets are stored encrypted and never returned.
 
 Every eval result traces back to its dataset version and digest, item hash, target reference,
 evaluator name and version, schedule and schedule run, and times in UTC. The run page shows this and
@@ -390,8 +418,8 @@ payload policy.
 
 ### Ingest through the server
 
-Unlike metrics, spans are sent to `vigily up` (`POST /api/v1/traces/ingest`, or OTLP/HTTP JSON at
-`POST /v1/traces`) rather than written to storage by the SDK:
+Spans are sent to the engine (`POST /api/v1/traces/ingest`, or OTLP/HTTP JSON at
+`POST /v1/traces`), which applies the operator's policy before anything is stored:
 
 - the payload policy protects personal data, so it must be the operator's (`vigily.toml`), applied
   in one place, not a setting each application could forget;
@@ -399,10 +427,11 @@ Unlike metrics, spans are sent to `vigily up` (`POST /api/v1/traces/ingest`, or 
 - traces come from applications and services, which should not need storage credentials, and an
   OpenTelemetry exporter can only speak HTTP.
 
-The SDK queues finished spans and a background thread sends batches (256 spans or one second), so a
-traced call never waits on the network; an `atexit` hook sends what is queued. When the server is
-down, batches are retried twice and dropped with one warning: tracing must never break the
-application. Rejected: the SDK writing spans to storage itself, as it does metrics, for the reasons
+The SDK queues finished spans and the thread that sends runs sends them in batches, so a traced
+call never waits on the network; what is queued is sent when the interpreter exits. When the engine
+is away, batches go to the same spool on disk as runs; a full queue drops new spans with a warning:
+tracing must never break the application. The payload policy is applied before a span leaves the
+process or reaches the spool. Rejected: the SDK writing spans to storage itself, for the reasons
 above; and OTLP protobuf, which needs a protobuf dependency for little gain (exporters can send
 JSON).
 
@@ -442,6 +471,151 @@ anonymisation, which the docs say plainly. The SDK's redaction hook runs before 
 process; if it raises, payloads are dropped rather than sent. Cost is `(input − cached) × input +
 cached × cached_input + output × output` per million tokens, from exact model names or `prefix*`
 patterns. There is no built-in price list: prices change and differ by contract.
+
+## Prompts
+
+### The registry
+
+A prompt is a name with immutable versions numbered from 1 and labels that move between them. Names
+may hold `/` (folders), which also separates key segments, so keys write the name with every `/` as
+`%2F`; without that, the versions of `support` would be read with those of `support/answer`. Three
+kinds of record: the head (`prm/{name}`: kind, newest version, labels, tags), the versions
+(`prv/{name}/{version}`, never rewritten) and the events (`pre/...`: a version created, a label set
+or removed, a version deleted at an import's source). A push writes the version, then its events,
+then the head, so a reader that sees a head finds every version it names.
+
+A version's content hash is BLAKE3 over the template, model, parameters and configuration, with
+object keys sorted and text in Unicode NFC. A push whose hash equals the newest version's makes no
+version, so a deployment can push on every start. I compare with the newest version only: going
+back to an older text is a new version, which keeps the history in the order things happened.
+Labels and tags are not part of the hash; they describe where a version is used, not what it is.
+
+Links are not stored. Runs record `__prompt__ = {name, version, content_hash}` as a reserved
+parameter, spans carry the version they used, and a prompt's links are read from runs and trace
+summaries when asked. Nothing needs upkeep when runs are deleted, and links stay readable after a
+prompt is deleted.
+
+A **prompt suite** is the eval runs that share an experiment, a dataset and a prompt name, whatever
+their target reference. An evaluation suite keys on the target reference too, and a target that
+names the prompt version would start a new suite with every version, so no two versions would ever
+be compared.
+
+### Static checks
+
+When a version is created, or a watched label moves to one, the engine compares it with the version
+before it (`previous`), with the version each watched label points at (`label:<label>`; for a move,
+the version the label left), and with the last evaluated version (`cumulative`). I chose the last
+evaluated version as the cumulative anchor because it is the last version whose quality was
+measured; without one, the version `production` pointed at 30 days ago stands in. Only `production`
+is watched by default: staging labels move often, and checking every move would mostly add noise.
+
+Three checks, cheapest first, each with a level from `unchanged` to `major`:
+
+- structural: what the code around a prompt depends on: the kind, the message roles, the system
+  message, variables, placeholders, few-shot examples, `response_format` and tools (canonical
+  JSON), and output-format phrases such as "respond in JSON";
+- text: each message against its counterpart, after normalisation (NFC, line endings, trailing
+  whitespace, runs of spaces, and every `{{variable}}` written `{{}}`, so a renamed variable counts
+  once, as a structural finding). The distance is the token Levenshtein distance over the longer
+  token count: minor below 0.05, moderate below 0.25, major from there;
+- parameters: a changed model is major; temperature moved by 0.3 or across 0, or `max_tokens`
+  lowered or added, is moderate.
+
+The size of an edit predicts its effect poorly: one added sentence can break a parser, and a
+rewrite can change nothing. So these levels sort and explain changes; they never say whether a
+version is better, and I named them by size, not by risk. `vigily prompts calibrate` shows how far
+each step of a prompt's history moved, so a team can set thresholds from how it edits. A verdict is
+cached with the digest of the thresholds it used, and computed again when they change.
+
+### Behaviour
+
+Whether a change made things worse is a question for the evaluations. To compare version A with
+version B in a prompt suite, the newest finished run of B is the current run and the newest 7
+finished runs of A its pinned baseline, with the tests of behaviour drift. The p-values are
+one-sided, in the direction the score moved, and corrected by Benjamini–Hochberg across the
+comparison's scores. A score `regressed` when it got worse, the corrected p is below q, |Δ| reaches
+its minimum effect and the rank-biserial |r| is at least 0.2: besides the mean, the items that
+changed must mostly have moved the same way. It is `insufficient`
+with fewer than 6 informative pairs (no p-value can fall below 0.03 then) or when the minimum
+detectable effect exceeds the minimum effect.
+
+The static checks and the behaviour check answer different questions, so a verdict carries both,
+and the summary states the behavioural evidence first when it exists.
+
+### Semantic check
+
+An embeddings model can tell a reworded paragraph from a reversed instruction where the token
+distance cannot. It is also the only part of vigily that sends prompt text out of the engine, so it
+is off until an operator names a provider: prompts may be confidential, and a silent call to a
+hosted service would surprise people. The provider speaks the OpenAI embeddings API, which hosted
+services and local servers (Text Embeddings Inference, sentence-transformers) both offer, so one
+client covers both.
+
+Each version is split into messages, paragraphs, and pieces under 200 words, since small embedding
+models truncate at 256 word pieces. Chunks with the same text pair up without a call; the rest are
+aligned by cosine similarity (the Hungarian method up to 50 chunks a side). I judge the level by the
+word-weighted mean distance, the share of the prompt whose meaning moved, and let the largest single
+pair raise it to `moderate` at most: one paragraph that changed its meaning is a real change, but a
+`major` one needs most of the prompt to move.
+
+Cosine values depend on the model: some put every pair of texts between 0.6 and 1. So on first use
+the engine calibrates the model on 40 synthetic paraphrase pairs and 40 pairs of different
+instructions, and sets the thresholds from their distributions; a model that does not separate the
+two sets gets none, and its distances are shown without a level. Vectors are cached by text and
+model, so moving a label between known versions costs no call. A failing provider leaves the
+verdict without the check and never fails a push.
+
+### Alerts and linked schedules
+
+The default sends an alert for a static `moderate` change and above, and for every behavioural
+regression. Behaviour alone would stay silent for prompts without evaluations, which are the ones
+that most need a warning. A change sends one static alert, for the pair with the highest level,
+deduplicated per pair of versions so a label moved back and forth does not repeat it. Alerts never
+include template text: receivers that need it fetch the diff with a token.
+
+A schedule linked to a prompt starts once per version with `VIGILY_PROMPT=name@N`. While it runs,
+the static alert is held; a behavioural verdict that arrives first drops it, since it says more,
+and runs that end without one (or a day passing) release it.
+
+### Langfuse
+
+A connector imports a Langfuse project's prompts as read-only prompts named
+`langfuse/<connector>/<name>`. I prefix the names rather than refuse a collision: the sync keeps
+running, two projects can hold the same name, and an imported prompt can never be mistaken for one
+pushed to vigily. Langfuse stays where prompts are edited, so imported prompts are read-only.
+
+I call Langfuse's public HTTP API with reqwest rather than through a community crate: there is no
+official Rust SDK, the prompt sync needs three endpoints, and tests mock exactly those. Versions keep
+Langfuse's numbers and are keyed by name and number, so a poll and a webhook never store one twice.
+The raw template is always stored and the resolved one (prompt references inlined) only on
+request: the raw one is what the author edited, the resolved one what the model saw, and raw is
+cheaper. A version whose content changes at the source after it was stored goes to the conflict
+log, and the first content stays: versions are immutable in vigily.
+
+A webhook is only a hint. It is verified (HMAC-SHA256 over the timestamp and body, constant-time
+comparison, five minutes of clock skew, event ids remembered for a day), but even then it only
+names a prompt to sync, and the content comes from the API with the connector's key. A replayed or
+reordered event cannot store stale content, and polling alone keeps prompts current when webhooks
+are not set up.
+
+With imports on, a connector also reads the generations that used its prompts and their scores,
+through the same ingest as spans sent to vigily: the payload policy, the price table and the output
+descriptors. Inputs and outputs are not even requested unless asked for. The observation and score
+endpoints are rate-limited by plan, so those requests are spaced and capped per sync, and an import
+larger than the cap continues at the next one.
+
+### Production evidence
+
+Traces that name a prompt version and belong to no run are that version's production traffic. When
+a watched label moves, the engine compares the traces of the old version from the week before the
+move with those of the new version from the week after: scores by the Mann–Whitney U test (the two
+windows hold different traces, so nothing pairs), and output descriptors (length, refusals, JSON and
+schema validity, tool calls) like data drift. Descriptors are computed at ingest, before the
+payload policy cuts or drops an output, so they exist for projects that keep no payloads.
+
+A verdict from traffic is observational: the two weeks may differ in users, days and campaigns. I
+let it alert, because a prompt without evaluations has no other evidence, but its explanation says
+so in its own line, and evaluations take precedence over traffic when both exist.
 
 ## Web app
 
