@@ -236,6 +236,7 @@ vigily prompts label support/answer 3 production
 vigily prompts history support/answer
 vigily prompts diff support/answer [FROM] [TO] [--json]
 vigily prompts calibrate support/answer [--json]
+vigily prompts embeddings [--calibrate] [--json]
 ```
 
 The prompt registry ([Prompts](http-api.md#prompts) describes the model). `push` reads a version
@@ -295,6 +296,12 @@ score's means and verdict, and the summary states the evidence.
 `calibrate` lists the token distance and text level of every step of the prompt's history, the
 quantiles of the distances that changed the text, and the thresholds in force, so they can be set
 from how the team edits (per prompt, in `PUT /api/v1/prompts/settings`).
+
+With an embeddings provider configured, `diff` adds a `semantic` row: the mean and largest
+distance, the section that moved most and the model. `embeddings` shows whether the semantic check
+is on, the provider and model, the state of its key (never the key), the model's calibration, the
+thresholds in force and the vector cache; `--calibrate` (admin) calibrates the model again first,
+which calls the provider.
 
 ## vigily connectors
 

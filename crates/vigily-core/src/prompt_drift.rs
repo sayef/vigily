@@ -17,6 +17,8 @@
 //! 3. *Parameters*: a changed model is `major`; temperature moved by 0.3 or more, or to or from
 //!    0, is `moderate`; a lowered or new `max_tokens` is `moderate`; anything else is `minor`. See
 //!    [`parameters`].
+//! 4. *Semantic*, only with an embeddings provider: the meaning of each paragraph against its
+//!    best counterpart. See [`crate::semantic`]; [`with_semantic`] adds it to a verdict.
 //!
 //! Edit size predicts the effect of a change poorly, so these levels sort and explain changes;
 //! they never say whether a version is better. Only evaluations say that.
@@ -181,16 +183,16 @@ fn compare_text(a: &str, b: &str, t: &Thresholds) -> (DriftLevel, f64, u32) {
 
 /// One message of a version (a text template is one message, `template`).
 #[derive(Clone, Debug)]
-struct Message<'a> {
-    role: &'a str,
-    content: &'a str,
+pub(crate) struct Message<'a> {
+    pub(crate) role: &'a str,
+    pub(crate) content: &'a str,
     /// Its position among the version's entries.
-    index: usize,
+    pub(crate) index: usize,
     /// `system`, `user #2`, `template`.
-    name: String,
+    pub(crate) name: String,
 }
 
-fn messages(v: &PromptVersion) -> Vec<Message<'_>> {
+pub(crate) fn messages(v: &PromptVersion) -> Vec<Message<'_>> {
     match &v.template {
         Template::Text(t) => vec![Message {
             role: "template",
@@ -767,6 +769,24 @@ fn message_sentence(m: &MessageChange) -> String {
     }
 }
 
+/// The sentence for the semantic check.
+fn semantic_sentence(m: &SemanticCheck) -> String {
+    let at = m
+        .chunks
+        .first()
+        .map(|c| match (&c.from, &c.to) {
+            (_, Some(to)) if c.from.is_none() => format!("; {to} is new"),
+            (Some(from), None) => format!("; {from} was removed"),
+            (_, Some(to)) => format!(", most in {to}"),
+            _ => String::new(),
+        })
+        .unwrap_or_default();
+    format!(
+        "Meaning moved (mean distance {:.2}, largest {:.2}{at}, by {}).",
+        m.mean_distance, m.max_distance, m.model
+    )
+}
+
 /// How a pair reads in a summary: `previous version`, `production`, `cumulative`.
 pub fn pair_text(pair: &str) -> String {
     match pair {
@@ -790,6 +810,11 @@ fn static_explanation(checks: &[DriftCheck]) -> Vec<(DriftLevel, String)> {
             }
             DriftCheck::Text(t) => {
                 lines.extend(t.messages.iter().map(|m| (m.level, message_sentence(m))))
+            }
+            DriftCheck::Semantic(m) => {
+                if let Some(l) = m.level.filter(|l| *l > DriftLevel::Cosmetic) {
+                    lines.push((l, semantic_sentence(m)));
+                }
             }
             DriftCheck::Behaviour(_) | DriftCheck::Other => {}
         }
@@ -1408,20 +1433,42 @@ pub async fn compare_cached(
         }
     }
     let mut d = verdict(a, b, pair, t, crate::store::now_micros());
-    // New thresholds change the static checks only: the evaluations stay.
-    let kept: Vec<BehaviourCheck> = old
+    // New thresholds change the static checks only: the evaluations and the semantic check stay.
+    let kept: Vec<DriftCheck> = old
         .into_iter()
         .flat_map(|o| o.checks)
-        .filter_map(|c| match c {
-            DriftCheck::Behaviour(b) => Some(b),
-            _ => None,
-        })
+        .filter(|c| matches!(c, DriftCheck::Behaviour(_) | DriftCheck::Semantic(_)))
         .collect();
     if !kept.is_empty() {
-        d = with_behaviour(d, kept);
+        d.checks.extend(kept);
+        finish(&mut d);
     }
     store(rs, &d).await?;
     Ok(d)
+}
+
+/// The semantic check of a verdict, if it has one.
+pub fn semantic_of(d: &PromptDrift) -> Option<&SemanticCheck> {
+    d.checks.iter().find_map(|c| match c {
+        DriftCheck::Semantic(s) => Some(s),
+        _ => None,
+    })
+}
+
+/// The verdict with `check` as its semantic check (none: without one). The semantic check goes
+/// after the static checks and before the behavioural evidence.
+pub fn with_semantic(mut d: PromptDrift, check: Option<SemanticCheck>) -> PromptDrift {
+    d.checks.retain(|c| !matches!(c, DriftCheck::Semantic(_)));
+    if let Some(s) = check {
+        let at = d
+            .checks
+            .iter()
+            .position(|c| matches!(c, DriftCheck::Behaviour(_) | DriftCheck::Other))
+            .unwrap_or(d.checks.len());
+        d.checks.insert(at, DriftCheck::Semantic(s));
+    }
+    finish(&mut d);
+    d
 }
 
 /// The quantile `q` of sorted values (linear interpolation).

@@ -59,6 +59,15 @@ advisory unless you prefer otherwise.
   Langfuse API, so a replayed or forged-but-signed event cannot plant content. Imported prompts are
   read-only in vigily. Langfuse prompts may be confidential: they are stored in the repository like
   prompts pushed to vigily, and alert messages never include template text.
+- Prompts leave the server only through a configured embeddings provider. The semantic prompt
+  check is off by default (`embeddings.provider = "none"`); until an `admin` token names a provider,
+  its address and a model in the prompt settings, no prompt text is sent anywhere. With one, the
+  normalised text of changed paragraphs, and once per model a built-in set of synthetic
+  calibration sentences, go to that address only; a prompt can be kept out with
+  `prompts.<name>.semantic = false`. The provider's key is a stored secret
+  (`embeddings.api_key`), write-only like channel secrets and sent only as a bearer token to that
+  address. In server mode the provider's host passes the same internal-address check as webhooks.
+  Errors name the host, never prompt text or the key, and the cache keeps vectors, not text.
 - The repository is trusted: vigily reads whatever kv0 reads at the configured location, with
   the credentials of the process.
 - The Python SDK records the Python version, platform, CPU count, vigily version and git branch and

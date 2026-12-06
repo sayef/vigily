@@ -1,0 +1,45 @@
+{
+  "provider": "openai-compatible",
+  "enabled": true,
+  "url": "http://127.0.0.1:8080",
+  "model": "example-embed",
+  "model_digest": "a7a6529934f5c5b1",
+  "api_key": {
+    "source": "stored",
+    "hint": "…0000",
+    "changed_by": "admin",
+    "changed_at": 1796511804000000
+  },
+  "calibration": {
+    "model": "example-embed",
+    "model_digest": "a7a6529934f5c5b1",
+    "set": "calibration/1",
+    "pairs": 40,
+    "paraphrase": {
+      "p05": 0.0213,
+      "p50": 0.0611,
+      "p95": 0.2034,
+      "max": 0.2511
+    },
+    "different": {
+      "p05": 0.2876,
+      "p50": 0.4127,
+      "p95": 0.5302,
+      "max": 0.5719
+    },
+    "thresholds": {
+      "minor": 0.0611,
+      "moderate": 0.2034,
+      "major": 0.4127
+    },
+    "computed_at": 1796511804000000
+  },
+  "thresholds": {
+    "minor": 0.0611,
+    "moderate": 0.2034,
+    "major": 0.4127
+  },
+  "thresholds_from": "calibration",
+  "cached_vectors": 112,
+  "cache_limit": 20000
+}

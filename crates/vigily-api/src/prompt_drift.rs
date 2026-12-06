@@ -2,13 +2,16 @@
 //!
 //! The static checks compare the versions themselves, cheapest first: structure (kind, messages,
 //! variables, placeholders, few-shot examples, output-format instructions), text (token edit
-//! distance per message) and parameters (model, temperature, max_tokens and the rest). Each check
-//! gives a [`DriftLevel`]; the verdict's level is the highest of them. A static level says how
-//! much changed, never whether it got worse: only behavioural evidence from evaluations says that.
+//! distance per message) and parameters (model, temperature, max_tokens and the rest). The
+//! optional semantic check compares the meaning of the two texts through an embeddings provider
+//! the operator configures. Each check gives a [`DriftLevel`]; the verdict's level is the highest
+//! of them. A static level says how much changed, never whether it got worse: only behavioural
+//! evidence from evaluations says that.
 //!
 //! [`PromptDrift`] is the verdict for one pair of versions, with the evidence of each check, a
 //! one-line `summary` for alerts and at most six `explanation` lines, largest finding first.
-//! [`PromptSettings`] holds the thresholds, the watched labels and what sends an alert.
+//! [`PromptSettings`] holds the thresholds, the watched labels, the embeddings provider and what
+//! sends an alert.
 
 use std::collections::BTreeMap;
 
@@ -159,6 +162,79 @@ pub struct ParametersCheck {
     pub findings: Vec<Finding>,
 }
 
+/// Distances between chunks of the two versions at which the semantic check reaches a level:
+/// above `minor` is `minor`, from `moderate` is `moderate`, from `major` is `major`. At or below
+/// `minor` (but not identical) is `cosmetic`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SemanticThresholds {
+    pub minor: f64,
+    pub moderate: f64,
+    pub major: f64,
+}
+
+impl SemanticThresholds {
+    /// Whether the thresholds are usable: 0 ≤ minor < moderate < major ≤ 2.
+    pub fn valid(&self) -> bool {
+        [self.minor, self.moderate, self.major]
+            .iter()
+            .all(|x| x.is_finite())
+            && 0.0 <= self.minor
+            && self.minor < self.moderate
+            && self.moderate < self.major
+            && self.major <= 2.0
+    }
+}
+
+/// One aligned pair of chunks, or a chunk without a counterpart.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ChunkDistance {
+    /// The chunk in the older version (`system ¶2`); absent for a chunk only the newer one has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// The chunk in the newer version; absent for a chunk only the older one has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    /// 1 − cosine similarity; 1 for a chunk without a counterpart.
+    pub distance: f64,
+    /// Words on both sides.
+    pub words: u32,
+}
+
+/// Semantic: the meaning of each chunk of the texts against its best counterpart, from
+/// embeddings. Present only when an embeddings provider is configured.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SemanticCheck {
+    /// Absent when the model has no usable calibration and no thresholds are set: the distances
+    /// are then reported without a level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<DriftLevel>,
+    /// The largest distance of an aligned pair of chunks.
+    pub max_distance: f64,
+    /// The mean distance over every chunk, weighted by its share of the words; a chunk without
+    /// a counterpart counts as 1.
+    pub mean_distance: f64,
+    /// The embeddings model.
+    pub model: String,
+    /// The digest of the provider's address and model that keys its vectors and calibration.
+    pub model_digest: String,
+    /// Whether the thresholds come from a calibration of this model.
+    pub calibrated: bool,
+    /// The thresholds the level was judged by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thresholds: Option<SemanticThresholds>,
+    /// `calibration` or `settings`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thresholds_from: Option<String>,
+    pub chunks_from: u32,
+    pub chunks_to: u32,
+    /// Chunks of either version without a counterpart.
+    #[serde(default)]
+    pub unmatched: u32,
+    /// The aligned pairs and unmatched chunks, largest distance first (at most ten).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chunks: Vec<ChunkDistance>,
+}
+
 /// One score of a behavioural comparison: version `to`'s newest run against version `from`'s runs
 /// on the same items.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -247,6 +323,8 @@ pub enum DriftCheck {
     Structural(StructuralCheck),
     Text(TextCheck),
     Parameters(ParametersCheck),
+    /// When an embeddings provider is configured.
+    Semantic(SemanticCheck),
     /// One per prompt suite that evaluated both versions.
     Behaviour(BehaviourCheck),
     /// A check this client does not know (an engine newer than the client).
@@ -261,6 +339,7 @@ impl DriftCheck {
             DriftCheck::Structural(c) => Some(c.level),
             DriftCheck::Text(c) => Some(c.level),
             DriftCheck::Parameters(c) => Some(c.level),
+            DriftCheck::Semantic(c) => c.level,
             DriftCheck::Behaviour(_) | DriftCheck::Other => None,
         }
     }
@@ -460,6 +539,120 @@ pub struct PromptOverrides {
     /// label moves to it (besides schedules whose configuration names the prompt).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedules: Option<Vec<String>>,
+    /// `false` keeps this prompt out of the semantic check, so its text is never sent to the
+    /// embeddings provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semantic: Option<bool>,
+}
+
+/// The secret that holds the embeddings provider's API key.
+pub const EMBEDDINGS_SECRET: &str = "embeddings.api_key";
+
+/// Where the semantic check gets its embeddings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EmbeddingProvider {
+    /// No semantic check: prompt text never leaves the engine.
+    #[default]
+    None,
+    /// An endpoint that speaks the OpenAI embeddings API (`POST /v1/embeddings`): a hosted
+    /// provider, or a local server such as Text Embeddings Inference.
+    OpenaiCompatible,
+}
+
+impl EmbeddingProvider {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            EmbeddingProvider::None => "none",
+            EmbeddingProvider::OpenaiCompatible => "openai-compatible",
+        }
+    }
+}
+
+/// The embeddings provider of the semantic check. Its API key is the secret
+/// [`EMBEDDINGS_SECRET`].
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct EmbeddingSettings {
+    #[serde(default)]
+    pub provider: EmbeddingProvider,
+    /// The provider's address: a base URL (`https://api.example.com`), one ending in `/v1`, or
+    /// the full embeddings endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Thresholds that replace the model's calibration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thresholds: Option<SemanticThresholds>,
+}
+
+impl EmbeddingSettings {
+    /// Whether the semantic check runs: a provider with an address and a model.
+    pub fn enabled(&self) -> bool {
+        self.provider != EmbeddingProvider::None
+            && self.url.as_deref().is_some_and(|u| !u.trim().is_empty())
+            && self.model.as_deref().is_some_and(|m| !m.trim().is_empty())
+    }
+}
+
+/// Distances of a calibration set: quantiles of 1 − cosine over its pairs.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DistanceQuantiles {
+    pub p05: f64,
+    pub p50: f64,
+    pub p95: f64,
+    pub max: f64,
+}
+
+/// The calibration of one embeddings model: the distances of the built-in paraphrase pairs and
+/// different-instruction pairs, and the thresholds drawn from them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SemanticCalibration {
+    pub model: String,
+    pub model_digest: String,
+    /// The version of the built-in calibration set.
+    pub set: String,
+    /// Pairs of each kind.
+    pub pairs: u32,
+    pub paraphrase: DistanceQuantiles,
+    pub different: DistanceQuantiles,
+    /// `minor` at the paraphrase median, `moderate` at its 95th percentile, `major` at the
+    /// different-instruction median; absent when the model does not separate the two sets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thresholds: Option<SemanticThresholds>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// UTC microseconds.
+    pub computed_at: i64,
+}
+
+/// `GET prompts/embeddings`: the embeddings provider, its key's state, the calibration and the
+/// cache. Never the key itself, and never prompt text.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EmbeddingsStatus {
+    pub provider: EmbeddingProvider,
+    /// Whether the semantic check runs.
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_digest: Option<String>,
+    /// The state of [`EMBEDDINGS_SECRET`].
+    pub api_key: crate::secrets::SecretState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calibration: Option<SemanticCalibration>,
+    /// The thresholds in force: the settings', else the calibration's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thresholds: Option<SemanticThresholds>,
+    /// `settings` or `calibration`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thresholds_from: Option<String>,
+    /// Vectors in the embedding cache, every model together.
+    pub cached_vectors: usize,
+    /// The most vectors kept (`[prompts] embedding_cache`).
+    pub cache_limit: usize,
 }
 
 /// `GET/PUT prompts/settings`: how prompt drift is judged and when it sends an alert. `PUT` sends
@@ -488,6 +681,9 @@ pub struct PromptSettings {
     /// Behaviour: how many of the older version's newest runs form the baseline.
     #[serde(default = "window")]
     pub window: usize,
+    /// The embeddings provider of the semantic check; `none` (off) by default.
+    #[serde(default)]
+    pub embeddings: EmbeddingSettings,
     /// Overrides per prompt name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub prompts: BTreeMap<String, PromptOverrides>,
@@ -521,6 +717,7 @@ impl Default for PromptSettings {
             notify_on: Vec::new(),
             cumulative_days: cumulative_days(),
             window: window(),
+            embeddings: EmbeddingSettings::default(),
             prompts: BTreeMap::new(),
             updated_at: None,
             changed_by: None,
@@ -539,6 +736,9 @@ pub struct EffectiveSettings {
     pub window: usize,
     /// Linked schedules from the settings (the engine adds those its configuration links).
     pub schedules: Vec<String>,
+    /// Whether the semantic check runs for this prompt: a provider is configured and the prompt
+    /// is not opted out.
+    pub semantic: bool,
 }
 
 impl PromptSettings {
@@ -555,6 +755,7 @@ impl PromptSettings {
             cumulative_days: self.cumulative_days,
             window: self.window,
             schedules: o.schedules.unwrap_or_default(),
+            semantic: self.embeddings.enabled() && o.semantic != Some(false),
         }
     }
 }
@@ -602,11 +803,53 @@ mod tests {
     #[test]
     fn unknown_checks_read_as_other() {
         let c: DriftCheck = serde_json::from_value(serde_json::json!({
-            "check": "semantic", "level": "minor", "max_distance": 0.1
+            "check": "lexical", "level": "minor", "distance": 0.1
         }))
         .unwrap();
         assert_eq!(c, DriftCheck::Other);
         assert_eq!(c.level(), None);
+    }
+
+    #[test]
+    fn the_semantic_check_carries_its_level_when_calibrated() {
+        let c: DriftCheck = serde_json::from_value(serde_json::json!({
+            "check": "semantic", "level": "moderate", "max_distance": 0.21,
+            "mean_distance": 0.07, "model": "example-embed", "model_digest": "0123",
+            "calibrated": true, "chunks_from": 3, "chunks_to": 3
+        }))
+        .unwrap();
+        assert_eq!(c.level(), Some(DriftLevel::Moderate));
+        let DriftCheck::Semantic(mut s) = c else {
+            panic!("a semantic check")
+        };
+        s.level = None;
+        assert_eq!(DriftCheck::Semantic(s).level(), None);
+    }
+
+    #[test]
+    fn the_semantic_check_is_off_until_a_provider_is_configured() {
+        let mut s = PromptSettings::default();
+        assert_eq!(s.embeddings.provider, EmbeddingProvider::None);
+        assert!(!s.effective("a").semantic);
+        s.embeddings = EmbeddingSettings {
+            provider: EmbeddingProvider::OpenaiCompatible,
+            url: Some("http://127.0.0.1:9".into()),
+            model: Some("example-embed".into()),
+            thresholds: None,
+        };
+        assert!(s.effective("a").semantic);
+        s.prompts.insert(
+            "a".into(),
+            PromptOverrides {
+                semantic: Some(false),
+                ..Default::default()
+            },
+        );
+        assert!(!s.effective("a").semantic && s.effective("b").semantic);
+        assert_eq!(
+            serde_json::to_value(EmbeddingProvider::OpenaiCompatible).unwrap(),
+            "openai-compatible"
+        );
     }
 
     #[test]

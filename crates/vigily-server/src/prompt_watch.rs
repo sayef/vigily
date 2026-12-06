@@ -8,6 +8,9 @@
 //! label moved back and forth from sending the same alert twice. Template text never goes into an
 //! alert; receivers fetch the diff with a token.
 //!
+//! With an embeddings provider configured, each pair also gets the semantic check
+//! ([`crate::embeddings`]), whose level counts like the static checks' levels.
+//!
 //! **Linked schedules.** A prompt's linked schedules (its settings' `schedules`, and every
 //! configured schedule whose `prompt` names it) start once per version, with
 //! `VIGILY_PROMPT=name@N`, when version N is created or a watched label moves to it. While they
@@ -183,8 +186,10 @@ async fn check(state: &AppState, c: &Change) -> vigily_core::Result<Vec<PromptDr
         let mut verdicts = Vec::new();
         for (pair, from, _) in pairs {
             let from = version(state, name, from).await?;
-            verdicts
-                .push(prompt_drift::compare_cached(rs, &from, &to, &pair, &eff.thresholds).await?);
+            let d = prompt_drift::compare_cached(rs, &from, &to, &pair, &eff.thresholds).await?;
+            verdicts.push(
+                crate::embeddings::apply(state, d, &from, &to, &eff, &settings.embeddings).await,
+            );
         }
         // The highest level; on a tie, the first pair (labels, then previous, then cumulative).
         let top = verdicts

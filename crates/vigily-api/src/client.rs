@@ -32,7 +32,10 @@ use crate::notifications::{
     Channel, ChannelDeleted, ChannelPatch, Channels, Deliveries, NewChannel, Rules, RulesUpdate,
     TestResult,
 };
-use crate::prompt_drift::{Calibration, DiffQuery, PromptDrift, PromptDrifts, PromptSettings};
+use crate::prompt_drift::{
+    Calibration, DiffQuery, EmbeddingsStatus, PromptDrift, PromptDrifts, PromptSettings,
+    SemanticCalibration,
+};
 use crate::prompts::{
     LinksQuery, NewPromptVersion, Prompt, PromptDeleted, PromptEvents, PromptLinks, PromptQuery,
     PromptVersion, PromptVersions, Prompts, PromptsQuery, SetLabel,
@@ -862,6 +865,21 @@ impl Client {
     pub async fn prompt_calibration(&self, name: &str) -> Result<Calibration> {
         self.get(&format!("/prompts/{}/calibration", seg(name)))
             .await
+    }
+
+    /// `GET prompts/settings/embeddings`: the embeddings provider, its key's state, the
+    /// model's calibration and the vector cache.
+    pub async fn embeddings_status(&self) -> Result<EmbeddingsStatus> {
+        self.get("/prompts/settings/embeddings").await
+    }
+
+    /// `POST prompts/settings/embeddings/calibrate`: calibrates the model again (admin).
+    pub async fn calibrate_embeddings(&self) -> Result<SemanticCalibration> {
+        self.post(
+            "/prompts/settings/embeddings/calibrate",
+            &serde_json::json!({}),
+        )
+        .await
     }
 
     /// `GET prompts/settings`: drift thresholds, watched labels and alert settings.

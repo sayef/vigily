@@ -31,6 +31,7 @@ pub mod prompt_drift;
 pub mod prompts;
 pub mod query;
 pub mod records;
+pub mod semantic;
 pub mod stats;
 pub mod store;
 pub mod tokens;

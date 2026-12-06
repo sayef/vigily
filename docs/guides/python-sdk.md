@@ -163,7 +163,8 @@ Pushing and labelling need the `ingest` scope, reading needs `read`.
 **Drift.** `vigily.prompts.diff(name, from_version=None, to_version=None)` answers how much two
 versions differ ([Prompt drift](http-api.md#prompt-drift)): `level` (`unchanged`, `cosmetic`,
 `minor`, `moderate` or `major`), each check's evidence under `checks`, a one-line `summary`, the
-`explanation` lines and the side-by-side `blocks`. Without versions it compares the newest version
+`explanation` lines and the side-by-side `blocks`. With an embeddings provider configured in the
+engine, `checks` includes the `semantic` check. Without versions it compares the newest version
 with `production`, else with the version before:
 
 ```python

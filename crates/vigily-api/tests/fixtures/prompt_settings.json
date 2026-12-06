@@ -14,6 +14,16 @@
   ],
   "cumulative_days": 30,
   "window": 7,
+  "embeddings": {
+    "provider": "openai-compatible",
+    "url": "http://127.0.0.1:8080",
+    "model": "example-embed",
+    "thresholds": {
+      "minor": 0.12,
+      "moderate": 0.21,
+      "major": 0.38
+    }
+  },
   "prompts": {
     "support/answer": {
       "thresholds": {
@@ -29,7 +39,8 @@
       "notify_on": [],
       "schedules": [
         "nightly-support"
-      ]
+      ],
+      "semantic": false
     }
   },
   "updated_at": 1796511804000000,
