@@ -14,6 +14,10 @@
 //! - `tsid`: the ids of a trace's stored spans (`tsid/<trace id>`), so a span sent again is
 //!   ignored without reading the spans; kept out of the summary so the list stays small.
 //!
+//! LLM spans also get output descriptors ([`crate::descriptors`]), computed before the payload
+//! policy applies; those of traces without a run are indexed by prompt version
+//! ([`crate::prompt_evidence`]).
+//!
 //! All rows carry the trace's run as their kv0 run id, so deleting the run deletes its traces and
 //! `vigily runs purge` erases them. A run named only by a later batch is linked then, and the rows
 //! written before are moved under it. Until a trace's project is known, the strictest payload
@@ -157,14 +161,50 @@ fn normalize_status(s: Option<&str>, error: bool) -> String {
     }
 }
 
-/// Prepares one span for storage under `mode`.
+/// The prompt version a span names: its own field, else its attributes.
+fn span_prompt(s: &SpanIn) -> Option<PromptRef> {
+    s.prompt
+        .clone()
+        .filter(|p| p.check().is_ok())
+        .or_else(|| PromptRef::from_attributes(&s.attributes).map(|(p, _)| p))
+}
+
+/// Whether a span is an LLM call: kind `llm`, or a model with token usage or an output.
+fn is_llm(s: &SpanIn) -> bool {
+    s.kind.as_deref().map(str::trim) == Some("llm")
+        || (s.model.is_some() && (s.usage.is_some() || s.output.is_some()))
+}
+
+/// Prepares one span for storage under `mode`. `formats` holds the `response_format` of the
+/// prompt versions the batch names.
 fn store_span(
     s: SpanIn,
     cfg: &TracingConfig,
     mode: PayloadMode,
     max: usize,
     provisional: bool,
+    formats: &BTreeMap<PromptRef, Value>,
 ) -> Span {
+    // Descriptors see the output as sent, before the payload policy cuts or drops it.
+    let descriptors = if is_llm(&s) {
+        let mut expect = crate::descriptors::Expect::from_response_format(
+            span_prompt(&s).and_then(|p| formats.get(&p)),
+        );
+        if s.attributes
+            .get("gen_ai.output.type")
+            .and_then(Value::as_str)
+            == Some("json")
+        {
+            expect.json = true;
+        }
+        crate::descriptors::compute(
+            s.output.as_ref(),
+            s.usage.as_ref().and_then(|u| u.output_tokens),
+            &expect,
+        )
+    } else {
+        Map::new()
+    };
     let mut truncated = BTreeMap::new();
     let mut dropped_attributes = 0u32;
     // The prompt link: the span's own field, else the attributes that name it (taken out, so they
@@ -279,6 +319,7 @@ fn store_span(
         truncated,
         dropped_attributes,
         prompt,
+        descriptors,
     }
 }
 
@@ -337,12 +378,36 @@ pub async fn ingest(
     for s in spans {
         by_trace.entry(s.trace_id.clone()).or_default().push(s);
     }
+    // The response formats of the prompt versions the batch names, for the descriptors.
+    let mut formats: BTreeMap<PromptRef, Value> = BTreeMap::new();
+    let named: BTreeSet<PromptRef> = by_trace
+        .values()
+        .flatten()
+        .filter(|s| is_llm(s))
+        .filter_map(span_prompt)
+        .collect();
+    for p in named {
+        let q = vigily_api::prompts::PromptQuery {
+            version: Some(p.version),
+            label: None,
+        };
+        if let Ok(v) = crate::prompts::resolve(rs, &p.name, &q).await {
+            if let Some(rf) = v.params.get("response_format") {
+                formats.insert(p, rf.clone());
+            }
+        }
+    }
     let mut report = IngestReport::default();
     // Rows moved under a newly linked run go first, then spans, then ids, then summaries: a
-    // summary never names a chunk that is not stored yet.
-    let (mut moved, mut chunk_rows, mut id_rows, mut summary_rows) =
-        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    // summary never names a chunk that is not stored yet. Index rows come last.
+    let (mut moved, mut chunk_rows, mut id_rows, mut summary_rows, mut index_rows) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (id, batch) in by_trace {
+        let batch_source = batch
+            .iter()
+            .find_map(|s| s.source.as_deref())
+            .filter(|s| is_identifier(s, 32))
+            .map(str::to_string);
         let key = format!("{TRACE}{id}");
         let ids_key = format!("{SPAN_IDS}{id}");
         let old: Option<TraceSummary> = match rs.get(&key).await? {
@@ -380,6 +445,8 @@ pub async fn ingest(
                 }
             }
             moved.push((key.clone(), None, Value::Null));
+            // Scores move too, and the trace leaves the production indexes.
+            moved.extend(crate::prompt_evidence::link_rows(rs, &id, &o.prompts, r).await?);
         }
         let project = old
             .as_ref()
@@ -403,7 +470,7 @@ pub async fn ingest(
                 report.duplicates += 1;
                 continue;
             }
-            stored.push(store_span(s, cfg, mode, max, provisional));
+            stored.push(store_span(s, cfg, mode, max, provisional, &formats));
         }
         if stored.is_empty() && moved.is_empty() {
             continue;
@@ -412,6 +479,7 @@ pub async fn ingest(
         report.traces += 1;
         report.new_traces += old.is_none() as usize;
         let first_name = stored.first().map(|s| s.name.clone()).unwrap_or_default();
+        let source = batch_source;
         let mut sum = old.unwrap_or_else(|| TraceSummary {
             id: id.clone(),
             name: first_name,
@@ -436,7 +504,11 @@ pub async fn ingest(
             prompts: Vec::new(),
             payloads: mode,
             chunks: 0,
+            source: None,
         });
+        if sum.source.is_none() {
+            sum.source = source;
+        }
         sum.run_id = run_id.clone();
         sum.project = project;
         sum.eval_item = eval_item;
@@ -489,6 +561,16 @@ pub async fn ingest(
                 if !sum.prompts.contains(p) && sum.prompts.len() < MAX_TRACE_PROMPTS {
                     sum.prompts.push(p.clone());
                 }
+                // Production traffic: indexed by prompt version.
+                if run_id.is_none() && !sp.descriptors.is_empty() {
+                    index_rows.push(crate::prompt_evidence::output_row(
+                        &id,
+                        &sp.span_id,
+                        p,
+                        sp.start_time,
+                        &sp.descriptors,
+                    ));
+                }
             }
         }
         if !stored.is_empty() {
@@ -514,6 +596,7 @@ pub async fn ingest(
     rows.extend(chunk_rows);
     rows.extend(id_rows);
     rows.extend(summary_rows);
+    rows.extend(index_rows);
     if !rows.is_empty() {
         rs.put_owned(rows).await?;
     }
@@ -631,6 +714,7 @@ pub async fn delete(rs: &dyn RecordStore, id: &str) -> Result<bool> {
         .map(|n| (chunk_key(id, n), sum.run_id.clone(), Value::Null))
         .collect();
     rows.push((format!("{SPAN_IDS}{id}"), sum.run_id.clone(), Value::Null));
+    rows.extend(crate::prompt_evidence::delete_rows(rs, &sum).await?);
     rows.push((key, sum.run_id.clone(), Value::Null));
     rs.put_owned(rows).await?;
     Ok(true)
@@ -890,6 +974,7 @@ pub fn from_otlp(body: &Value) -> Result<Vec<SpanIn>> {
                     usage: Some(usage).filter(|u| !u.is_empty()),
                     // Read from the attributes when the span is stored.
                     prompt: None,
+                    source: None,
                 });
             }
         }

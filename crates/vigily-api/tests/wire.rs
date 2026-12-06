@@ -91,6 +91,7 @@ fn suites_of_older_engines_still_read() {
 fn traces_keep_their_wire_shape() {
     same::<traces::TracesResponse>("traces");
     same::<traces::TraceResponse>("trace");
+    same::<traces::TraceResponse>("trace_scored");
 }
 
 #[test]
@@ -184,6 +185,8 @@ fn prompt_drift_keeps_its_wire_shape() {
     same::<PromptTrends>("prompt_trends");
     same::<Vec<evals::Alert>>("alerts_trend");
     same::<PromptDrift>("prompt_drift_behaviour");
+    same::<PromptDrift>("prompt_drift_traces");
+    same::<vigily_api::prompt_drift::PromptOutputs>("prompt_outputs");
     same::<PromptDrifts>("prompt_drifts");
     same::<PromptSettings>("prompt_settings");
     same::<Calibration>("prompt_calibration");

@@ -15,10 +15,14 @@
 //! - [`prompts`]: the prompt registry (heads, immutable versions, label events) on the record
 //!   store.
 //! - [`stats`] and [`drift`]: the tests and the behaviour- and data-drift verdicts.
-//! - [`traces`]: LLM traces (spans, token usage, cost) and their payload policy.
+//! - [`traces`]: LLM traces (spans, token usage, cost) and their payload policy;
+//!   [`descriptors`]: output descriptors of LLM spans; [`prompt_evidence`]: trace scores and
+//!   descriptors indexed by prompt version; [`prompt_traces`]: two versions compared on that
+//!   production evidence.
 
 pub mod catalog;
 pub mod chart;
+pub mod descriptors;
 pub mod drift;
 pub mod error;
 pub mod evals;
@@ -28,6 +32,8 @@ pub mod memory;
 pub mod model;
 pub mod prompt_behaviour;
 pub mod prompt_drift;
+pub mod prompt_evidence;
+pub mod prompt_traces;
 pub mod prompts;
 pub mod query;
 pub mod records;

@@ -2,8 +2,14 @@
 //! whose prompts (every version, its labels and tags) become read-only prompts in the registry
 //! named `langfuse/<connector>/<name>`.
 //!
+//! A connector can also import traces and their scores (off by default): Langfuse generations that
+//! used a prompt become vigily traces with `source: langfuse`, linked to the imported prompt
+//! version, and their scores become trace scores. Imported traces pass the engine's payload policy
+//! like traces sent to vigily; inputs and outputs are not even requested unless `import.payloads`
+//! is set.
+//!
 //! A connector holds its settings (host, public key, sync interval, whether resolved templates
-//! are stored) and two secrets, `secret_key` (required) and `webhook_secret` (optional, for
+//! are stored, what it imports) and two secrets, `secret_key` (required) and `webhook_secret` (optional, for
 //! signed webhooks). Secrets are write-only, as for notification channels: they are sent as
 //! [`SecretInput`] and answered as [`SecretState`], never as values.
 
@@ -28,6 +34,73 @@ pub const MAX_INTERVAL: u64 = 86_400;
 
 /// The folder imported prompts are named under: `langfuse/<connector>/<name>`.
 pub const IMPORT_FOLDER: &str = "langfuse";
+
+/// The default budget of rate-limited requests (observations, scores) per minute: under the 30 a
+/// minute Langfuse Cloud's Hobby plan allows for its general API.
+pub const DEFAULT_REQUESTS_PER_MINUTE: u32 = 20;
+
+/// The largest `max_requests_per_minute`.
+pub const MAX_REQUESTS_PER_MINUTE: u32 = 1_000;
+
+/// How far back the first trace import reaches, in days.
+pub const BACKFILL_DAYS: u32 = 30;
+
+/// The value of `source` on imported traces and scores.
+pub const LANGFUSE_SOURCE: &str = "langfuse";
+
+/// What a connector imports. Prompts are on by default; traces, scores and payloads are off.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ImportSettings {
+    /// Prompt versions, labels and tags.
+    #[serde(default = "yes")]
+    pub prompts: bool,
+    /// Generations that used a prompt, as traces (Langfuse observations).
+    #[serde(default)]
+    pub traces: bool,
+    /// The scores of imported traces. Needs `traces`.
+    #[serde(default)]
+    pub scores: bool,
+    /// Also request the generations' inputs and outputs. They are stored as the payload policy
+    /// allows; without this, imported traces hold metadata only.
+    #[serde(default)]
+    pub payloads: bool,
+    /// The vigily project whose payload policy applies to imported traces; without one, the
+    /// strictest configured policy applies, as for traces whose project is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+impl Default for ImportSettings {
+    fn default() -> Self {
+        Self {
+            prompts: true,
+            traces: false,
+            scores: false,
+            payloads: false,
+            project: None,
+        }
+    }
+}
+
+/// `PATCH connectors/{id}`: the import settings to change.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ImportPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompts: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traces: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scores: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payloads: Option<bool>,
+    /// An empty string removes the project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+fn default_requests_per_minute() -> u32 {
+    DEFAULT_REQUESTS_PER_MINUTE
+}
 
 /// What a connector imports from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -67,9 +140,18 @@ pub struct ConnectorSettings {
     #[serde(default)]
     pub resolve: bool,
     /// Import only prompts whose Langfuse name matches one of these globs (`*` any characters,
-    /// `?` one); every prompt when empty.
+    /// `?` one); every prompt when empty. Imported traces are filtered by their prompt the same
+    /// way.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prompts: Vec<String>,
+    /// What the connector imports.
+    #[serde(default)]
+    pub import: ImportSettings,
+    /// Rate-limited requests (observations and scores) per minute, at most; also the most such
+    /// requests one sync sends, so an import larger than that continues at the next sync. Prompt
+    /// requests are not rate-limited by Langfuse and do not count.
+    #[serde(default = "default_requests_per_minute")]
+    pub max_requests_per_minute: u32,
 }
 
 /// A connector as the API answers it.
@@ -141,6 +223,37 @@ pub struct SyncCounts {
     /// Entries in the conflict log: what could not be imported cleanly.
     #[serde(default)]
     pub conflicts: u32,
+    /// Imported traces stored for the first time.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub traces: u32,
+    /// Imported spans (Langfuse generations) stored.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub spans: u32,
+    /// Imported scores stored, new or changed.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub scores: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// How far the trace and score imports have come.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ImportProgress {
+    /// Every generation that started before this time (UTC microseconds) and after the
+    /// backfill's start is imported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traces_until: Option<i64>,
+    /// Every score given before this time is imported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scores_until: Option<i64>,
+    /// Where the import began: [`BACKFILL_DAYS`] before traces were first enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backfill_from: Option<i64>,
+    /// An import that used up a sync's request budget and continues at the next sync.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending: bool,
 }
 
 /// What started a sync.
@@ -204,6 +317,9 @@ pub struct ConnectorStatus {
     /// When the next polling sync is due (UTC microseconds), when enabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_sync_at: Option<i64>,
+    /// The trace and score imports, when either is or was enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imports: Option<ImportProgress>,
 }
 
 /// `POST connectors`: a connector to add. Settings not given take their defaults.
@@ -225,6 +341,12 @@ pub struct NewConnector {
     pub resolve: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prompts: Vec<String>,
+    /// What to import; prompts only when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import: Option<ImportSettings>,
+    /// [`DEFAULT_REQUESTS_PER_MINUTE`] when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_requests_per_minute: Option<u32>,
     /// `secret_key` (required) and `webhook_secret`: `{"value": "..."}` or `{"env": "NAME"}`.
     #[serde(default)]
     pub secrets: BTreeMap<String, SecretInput>,
@@ -232,6 +354,36 @@ pub struct NewConnector {
 
 fn yes() -> bool {
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn imported_ids_are_stable_and_valid() {
+        assert_eq!(imported_id("a1b2c3"), "lf_a1b2c3");
+        assert_eq!(
+            imported_id("0b7a3d0e-5c4f-4b8e-9d21-3f6a2c1b0e9d"),
+            "lf_0b7a3d0e-5c4f-4b8e-9d21-3f6a2c1b0e9d"
+        );
+        let odd = imported_id("trace:with/odd chars");
+        assert_eq!(odd, imported_id("trace:with/odd chars"));
+        assert_eq!(odd.len(), 35);
+        assert_ne!(odd, imported_id("trace:with/odd chars!"));
+        assert_eq!(imported_id(&"x".repeat(62)).len(), 35);
+    }
+
+    #[test]
+    fn settings_default_to_prompts_only() {
+        let s: ConnectorSettings = serde_json::from_value(serde_json::json!({
+            "host": DEFAULT_LANGFUSE_HOST, "public_key": "pk-lf-x", "interval": 300
+        }))
+        .unwrap();
+        assert_eq!(s.import, ImportSettings::default());
+        assert!(s.import.prompts && !s.import.traces && !s.import.scores && !s.import.payloads);
+        assert_eq!(s.max_requests_per_minute, DEFAULT_REQUESTS_PER_MINUTE);
+    }
 }
 
 /// `PATCH connectors/{id}`: the fields to change; the name cannot change.
@@ -250,6 +402,11 @@ pub struct ConnectorPatch {
     /// Replaces the prompt filter when given (`[]` imports every prompt).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompts: Option<Vec<String>>,
+    /// Import settings to change; those not given stay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import: Option<ImportPatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_requests_per_minute: Option<u32>,
     /// Secrets to set, reference or (with an empty value) remove.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub secrets: BTreeMap<String, SecretInput>,
@@ -291,6 +448,8 @@ pub enum LogKind {
     Conflict,
     /// A webhook was accepted or refused.
     Webhook,
+    /// A trace or score import made progress or met a problem.
+    Import,
 }
 
 /// One entry of a connector's log.
@@ -361,4 +520,27 @@ pub fn check_name(name: &str) -> Result<(), String> {
 /// The registry name of Langfuse prompt `upstream` imported by connector `connector`.
 pub fn imported_name(connector: &str, upstream: &str) -> String {
     format!("{IMPORT_FOLDER}/{connector}/{upstream}")
+}
+
+/// The vigily id of an imported Langfuse id (a trace, an observation or a score): `lf_<id>` when
+/// that is a valid vigily id (1 to 64 letters, digits, `-` or `_`), else `lf_` and the id's
+/// 128-bit FNV-1a hash in hex. The same upstream id always maps to the same vigily id, which makes
+/// imports idempotent.
+pub fn imported_id(upstream: &str) -> String {
+    let direct = format!("lf_{upstream}");
+    let valid = direct.len() <= 64
+        && !upstream.is_empty()
+        && upstream
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if valid {
+        return direct;
+    }
+    // FNV-1a, 128 bits: stable across versions and platforms, no dependency.
+    let mut h: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    for b in upstream.bytes() {
+        h ^= u128::from(b);
+        h = h.wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b);
+    }
+    format!("lf_{h:032x}")
 }

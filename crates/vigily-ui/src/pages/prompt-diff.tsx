@@ -287,19 +287,30 @@ function BehaviourEvidence({ b, from, to }: { b: Behaviour; from: number; to: nu
     <section aria-label={`Behaviour on ${b.dataset ?? "the dataset"}`}>
       <SectionHead
         title={
-          <>
-            Behaviour: <span className="font-mono">{b.experiment ?? "no experiment"}</span> <span className="font-normal text-faint">on</span> <span className="font-mono">{b.dataset ?? "no dataset"}</span>
-          </>
+          b.source === "traces" ? (
+            <>Behaviour: production traces</>
+          ) : (
+            <>
+              Behaviour: <span className="font-mono">{b.experiment ?? "no experiment"}</span> <span className="font-normal text-faint">on</span> <span className="font-mono">{b.dataset ?? "no dataset"}</span>
+            </>
+          )
         }
         tools={<VerdictTag verdict={b.verdict} />}
       />
-      <p className="py-2.5 text-sm text-muted-foreground">
-        The newest finished run of v{to} (
-        <Link to={`/runs/${b.to_run}?tab=items`} className="inline-flex min-h-6 items-center font-mono underline underline-offset-4 hover:text-foreground">
-          {b.to_run.slice(0, 8)}
-        </Link>
-        ) against {b.from_runs.length === 1 ? "the run" : `the ${b.from_runs.length} newest runs`} of v{from}, item by item. Scores are corrected for each other (Benjamini–Hochberg).
-      </p>
+      {b.source === "traces" ? (
+        <p className="py-2.5 text-sm text-muted-foreground">
+          Production traces of v{from} before {b.windows?.label ?? "the label"} moved ({b.windows?.n_from ?? 0} scored) against those of v{to} after it ({b.windows?.n_to ?? 0} scored
+          {b.windows?.complete ? "" : ", window still open"}), by the Mann–Whitney U test. Scores are corrected for each other (Benjamini–Hochberg). Observational: traffic may differ between the windows.
+        </p>
+      ) : (
+        <p className="py-2.5 text-sm text-muted-foreground">
+          The newest finished run of v{to} (
+          <Link to={`/runs/${b.to_run ?? ""}?tab=items`} className="inline-flex min-h-6 items-center font-mono underline underline-offset-4 hover:text-foreground">
+            {(b.to_run ?? "").slice(0, 8)}
+          </Link>
+          ) against {(b.from_runs?.length ?? 0) === 1 ? "the run" : `the ${b.from_runs?.length ?? 0} newest runs`} of v{from}, item by item. Scores are corrected for each other (Benjamini–Hochberg).
+        </p>
+      )}
       <div className="overflow-x-auto">
         <table className="w-full min-w-[60rem] border-collapse text-sm">
           <caption className="sr-only">Each score of v{to} against v{from}</caption>

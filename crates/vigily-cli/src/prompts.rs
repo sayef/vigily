@@ -33,9 +33,10 @@ use clap::Subcommand;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use vigily_api::client::Client;
+use vigily_api::drift::Level;
 use vigily_api::prompt_drift::{
-    BehaviourVerdict, DiffBlock, DiffQuery, DiffTag, DriftCheck, DriftLevel, Finding, PromptDrift,
-    EMBEDDINGS_SECRET,
+    BehaviourSource, BehaviourVerdict, DiffBlock, DiffQuery, DiffTag, DriftCheck, DriftLevel,
+    Finding, PromptDrift, EMBEDDINGS_SECRET,
 };
 use vigily_api::prompts::{
     NewPromptVersion, Prompt, PromptAction, PromptKind, PromptQuery, PromptVersion, PromptsQuery,
@@ -624,7 +625,11 @@ async fn diff(
                 clip(
                     &format!(
                         "{}: {}",
-                        b.dataset.as_deref().unwrap_or("prompt suite"),
+                        if b.source == BehaviourSource::Traces {
+                            "production traces"
+                        } else {
+                            b.dataset.as_deref().unwrap_or("prompt suite")
+                        },
                         b.scores
                             .iter()
                             .map(|x| format!(
@@ -634,6 +639,23 @@ async fn diff(
                                 x.to,
                                 x.verdict.as_str()
                             ))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                    80,
+                ),
+            ]),
+            DriftCheck::Outputs(o) => rows.push(vec![
+                "outputs".into(),
+                level_text(o.level).into(),
+                clip(
+                    &format!(
+                        "{} outputs before, {} after: {}",
+                        o.windows.n_from,
+                        o.windows.n_to,
+                        o.features
+                            .iter()
+                            .map(|f| format!("{} {}", f.feature, level_text(f.level)))
                             .collect::<Vec<_>>()
                             .join(", ")
                     ),
@@ -653,6 +675,13 @@ async fn diff(
     Ok(ExitCode::from(diff_exit_code(&d)))
 }
 
+fn level_text(l: Level) -> &'static str {
+    match l {
+        Level::Stable => "stable",
+        Level::Moderate => "moderate",
+        Level::Drift => "drift",
+    }
+}
 async fn embeddings(
     c: &Client,
     out: &mut dyn Write,

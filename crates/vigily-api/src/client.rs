@@ -621,6 +621,14 @@ impl Client {
         self.get(&format!("/traces/{}", seg(id))).await
     }
 
+    /// `POST traces/scores`: scores of finished traces.
+    pub async fn score_traces(
+        &self,
+        body: &crate::traces::ScoresBody,
+    ) -> Result<crate::traces::ScoresReport> {
+        self.post("/traces/scores", body).await
+    }
+
     /// `DELETE traces/{id}`.
     pub async fn delete_trace(&self, id: &str) -> Result<TraceDeleted> {
         self.read(self.request(Method::DELETE, self.url(&format!("/traces/{}", seg(id)))))
@@ -872,6 +880,19 @@ impl Client {
             .await
     }
 
+    /// `GET prompts/{name}/outputs?days=`: each version's production output descriptors and
+    /// scores over the last `days` (30 when not given).
+    pub async fn prompt_outputs(
+        &self,
+        name: &str,
+        days: Option<u32>,
+    ) -> Result<crate::prompt_drift::PromptOutputs> {
+        let path = match days {
+            Some(d) => format!("/prompts/{}/outputs?days={d}", seg(name)),
+            None => format!("/prompts/{}/outputs", seg(name)),
+        };
+        self.get(&path).await
+    }
     /// `GET prompts/settings/embeddings`: the embeddings provider, its key's state, the
     /// model's calibration and the vector cache.
     pub async fn embeddings_status(&self) -> Result<EmbeddingsStatus> {
