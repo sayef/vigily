@@ -1081,6 +1081,17 @@ export interface SegmentChange {
   rank_biserial?: number;
 }
 
+/** The windows production evidence compares, around a watched label's move. */
+export interface TraceWindows {
+  label: string;
+  moved_at: number;
+  from_start: number;
+  to_end: number;
+  complete: boolean;
+  n_from: number;
+  n_to: number;
+}
+
 export type DriftCheck =
   | { check: "structural"; level: DriftLevel; findings: Finding[] }
   | { check: "text"; level: DriftLevel; token_distance: number; changed_lines: number; message?: string; messages?: MessageChange[] }
@@ -1091,10 +1102,14 @@ export type DriftCheck =
       suite: string;
       experiment?: string;
       dataset?: string;
-      from_runs: string[];
-      to_run: string;
+      /** Absent for `source: "traces"`. */
+      from_runs?: string[];
+      to_run?: string;
       scores: ScoreChange[];
       segments?: SegmentChange[];
+      /** `evals` (the default) or `traces`: production scores around a label move. */
+      source?: "evals" | "traces";
+      windows?: TraceWindows;
     }
   /** A check from a newer engine; shown by name only. */
   | { check: string; level?: DriftLevel };
@@ -1156,6 +1171,10 @@ export interface PromptSettings {
   notify_on?: BehaviourVerdict[];
   cumulative_days: number;
   window: number;
+  /** Production evidence: days compared before and after a label move (7). */
+  trace_window_days?: number;
+  /** Production evidence: the fewest scored traces a window needs (50). */
+  min_traces?: number;
   prompts?: Record<string, PromptOverrides>;
   updated_at?: number;
   changed_by?: string;

@@ -2,7 +2,8 @@
 //! prompt version onto a registry version, webhook signatures, and the prompt sync.
 //!
 //! I call the HTTP API directly with reqwest rather than through a community crate: there is no
-//! official Rust SDK, the sync needs three endpoints, and tests mock exactly those.
+//! official Rust SDK, the sync needs a handful of endpoints, and tests mock exactly those. The
+//! optional trace and score imports live in [`crate::langfuse_import`].
 //!
 //! - `GET /api/public/v2/prompts?page=&limit=&fromUpdatedAt=&name=`: names with their version
 //!   numbers, labels, tags and `lastUpdatedAt`, page by page (`meta.totalPages`).
@@ -58,6 +59,8 @@ pub struct ClientOptions {
     pub timeout: Duration,
     /// Prompts per list page.
     pub page_limit: u32,
+    /// The period `max_requests_per_minute` counts in: a minute (tests shorten it).
+    pub minute: Duration,
 }
 
 impl Default for ClientOptions {
@@ -69,6 +72,7 @@ impl Default for ClientOptions {
             max_retry_after: Duration::from_secs(120),
             timeout: Duration::from_secs(30),
             page_limit: 50,
+            minute: Duration::from_secs(60),
         }
     }
 }
@@ -151,6 +155,14 @@ pub enum Selector<'a> {
     Label(&'a str),
 }
 
+/// The pacing of rate-limited requests: at most `per_minute`, evenly spaced, and no more than
+/// that in one sync.
+struct Limiter {
+    interval: Duration,
+    next: tokio::sync::Mutex<tokio::time::Instant>,
+    left: AtomicU32,
+}
+
 /// A Langfuse project's public API.
 pub struct Client {
     http: reqwest::Client,
@@ -159,6 +171,7 @@ pub struct Client {
     secret_key: String,
     opts: ClientOptions,
     requests: AtomicU32,
+    limiter: Option<Limiter>,
 }
 
 impl std::fmt::Debug for Client {
@@ -211,12 +224,52 @@ impl Client {
             secret_key: secret_key.to_string(),
             opts,
             requests: AtomicU32::new(0),
+            limiter: None,
         })
+    }
+
+    /// Paces rate-limited requests ([`Client::limited`]) at `per_minute` (at least 1), and allows
+    /// that many in this client's lifetime: one sync.
+    pub fn with_budget(mut self, per_minute: u32) -> Self {
+        let per_minute = per_minute.max(1);
+        self.limiter = Some(Limiter {
+            interval: self.opts.minute / per_minute,
+            next: tokio::sync::Mutex::new(tokio::time::Instant::now()),
+            left: AtomicU32::new(per_minute),
+        });
+        self
+    }
+
+    /// Rate-limited requests this sync may still send.
+    pub fn budget_left(&self) -> u32 {
+        self.limiter
+            .as_ref()
+            .map_or(u32::MAX, |l| l.left.load(Ordering::Relaxed))
     }
 
     /// Requests sent so far, retries included.
     pub fn requests(&self) -> u32 {
         self.requests.load(Ordering::Relaxed)
+    }
+
+    /// `GET {path}` on Langfuse's rate-limited general API: waits its turn, then counts against the
+    /// sync's budget. `Ok(None)` for 404; an error when the budget is spent.
+    pub async fn limited(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<Option<Value>, String> {
+        if let Some(l) = &self.limiter {
+            let left = l.left.load(Ordering::Relaxed);
+            if left == 0 {
+                return Err("the sync's request budget is spent".into());
+            }
+            l.left.store(left - 1, Ordering::Relaxed);
+            let mut next = l.next.lock().await;
+            tokio::time::sleep_until(*next).await;
+            *next = tokio::time::Instant::now() + l.interval;
+        }
+        self.get(path, query).await
     }
 
     /// `GET {path}` with retries. `Ok(None)` for 404.
@@ -838,7 +891,7 @@ pub async fn sync(
     )
     .await
     {
-        Ok(cl) => cl,
+        Ok(cl) => cl.with_budget(c.settings.max_requests_per_minute),
         Err(e) => return (SyncCounts::default(), 0, Err(e)),
     };
     let known = match connectors::list(&*state.records).await {
@@ -853,7 +906,39 @@ pub async fn sync(
         known,
         counts: SyncCounts::default(),
     };
+    let started_at = vigily_core::now_micros();
     let result = async {
+        if c.settings.import.prompts {
+            run.prompts(scope).await?;
+        }
+        // Webhooks name one prompt: traces and scores wait for the polling sync.
+        if !matches!(scope, Scope::One { .. }) && c.settings.import.traces {
+            crate::langfuse_import::import(state, c, &run.client, &mut run.counts, started_at)
+                .await?;
+        }
+        Ok::<(), String>(())
+    }
+    .await;
+    if let Err(e) = &result {
+        connectors::log(
+            state,
+            &c.id,
+            LogLevel::Error,
+            LogKind::Sync,
+            None,
+            None,
+            e.clone(),
+        )
+        .await;
+    }
+    (run.counts, run.client.requests(), result)
+}
+
+impl Run<'_> {
+    /// The prompt sync of `scope`.
+    async fn prompts(&mut self, scope: &Scope) -> Result<(), String> {
+        let (state, c) = (self.state, self.c);
+        let run = self;
         let (from, name) = match scope {
             Scope::Full => (None, None),
             Scope::Since(t) => (Some(*t), None),
@@ -898,22 +983,8 @@ pub async fn sync(
             }
             _ => {}
         }
-        Ok::<(), String>(())
+        Ok(())
     }
-    .await;
-    if let Err(e) = &result {
-        connectors::log(
-            state,
-            &c.id,
-            LogLevel::Error,
-            LogKind::Sync,
-            None,
-            None,
-            e.clone(),
-        )
-        .await;
-    }
-    (run.counts, run.client.requests(), result)
 }
 
 #[cfg(test)]

@@ -1,0 +1,109 @@
+{
+  "text-with-usage": {
+    "output_tokens": 12,
+    "refusal": 0,
+    "tool_calls": 0,
+    "tool_mix": "none"
+  },
+  "text-counted": {
+    "output_tokens": 8,
+    "refusal": 0,
+    "tool_calls": 0,
+    "tool_mix": "none"
+  },
+  "refusal-curly-apostrophe": {
+    "output_tokens": 15,
+    "refusal": 1,
+    "tool_calls": 0,
+    "tool_mix": "none"
+  },
+  "refusal-late-is-not-one": {
+    "output_tokens": 86,
+    "refusal": 0,
+    "tool_calls": 0,
+    "tool_mix": "none"
+  },
+  "openai-chat-completion-tools": {
+    "output_tokens": 31,
+    "refusal": 0,
+    "tool_calls": 3,
+    "tool_mix": "lookup_order+refund"
+  },
+  "openai-message-refusal-field": {
+    "output_tokens": 9,
+    "refusal": 1,
+    "tool_calls": 0,
+    "tool_mix": "none"
+  },
+  "content-blocks-with-tool-use": {
+    "output_tokens": 6,
+    "refusal": 0,
+    "tool_calls": 1,
+    "tool_mix": "search_orders"
+  },
+  "genai-output-messages": {
+    "output_tokens": 4,
+    "refusal": 0,
+    "tool_calls": 1,
+    "tool_mix": "get_weather"
+  },
+  "responses-api-object": {
+    "output_tokens": 2,
+    "refusal": 0,
+    "tool_calls": 1,
+    "tool_mix": "create_ticket"
+  },
+  "chat-history-counts-the-assistant-only": {
+    "output_tokens": 6,
+    "refusal": 0,
+    "tool_calls": 0,
+    "tool_mix": "none"
+  },
+  "json-schema-valid": {
+    "output_tokens": 20,
+    "refusal": 0,
+    "json_valid": 1,
+    "schema_valid": 1,
+    "tool_calls": 0,
+    "tool_mix": "none"
+  },
+  "json-schema-missing-field": {
+    "output_tokens": 12,
+    "refusal": 0,
+    "json_valid": 1,
+    "schema_valid": 0,
+    "tool_calls": 0,
+    "tool_mix": "none"
+  },
+  "json-in-a-code-fence-is-not-json": {
+    "output_tokens": 27,
+    "refusal": 0,
+    "json_valid": 0,
+    "schema_valid": 0,
+    "tool_calls": 0,
+    "tool_mix": "none"
+  },
+  "json-object-structured-output": {
+    "output_tokens": 20,
+    "refusal": 0,
+    "json_valid": 1,
+    "tool_calls": 0,
+    "tool_mix": "none"
+  },
+  "json-object-prose": {
+    "output_tokens": 4,
+    "refusal": 0,
+    "json_valid": 0,
+    "tool_calls": 0,
+    "tool_mix": "none"
+  },
+  "usage-only": {
+    "output_tokens": 40
+  },
+  "tool-name-that-is-not-an-identifier": {
+    "output_tokens": 0,
+    "refusal": 0,
+    "tool_calls": 1,
+    "tool_mix": "other"
+  }
+}

@@ -123,6 +123,37 @@ attributes and keeps it as the span's `prompt`, in every payload mode (a prompt 
 identifier, not free text); the trace summary lists up to 8 distinct versions as `prompts`, and the
 prompt's links count the trace ([Prompts](http-api.md#prompts)).
 
+### Scores and output descriptors
+
+`vigily.tracing.score(trace, name, value)` attaches a score to a finished trace: user feedback, a
+judge's grade, a check's verdict. `value` is a number, `True`/`False` or a category; `span=` names
+the span it is about, and `id=` makes it idempotent (a score with the same name on the same span
+replaces the earlier one otherwise). Queued spans are sent first, so the trace is stored when the
+score arrives. Other clients send `POST /api/v1/traces/scores`; a Langfuse connector imports
+Langfuse's scores the same way ([Connectors](http-api.md#connectors)).
+
+```python
+import vigily
+
+prompt = vigily.prompts.get("support/answer")
+with vigily.trace("answer", kind="llm", model="example-model", prompt=prompt) as span:
+    span.set_output("Synthetic answer.")
+vigily.tracing.score(span, "helpfulness", 0.8)
+vigily.tracing.score(span, "thumbs_up", True)
+```
+
+The engine also describes each LLM output with numbers that need no model: its length in tokens,
+whether it opens with a refusal, whether it is valid JSON (and satisfies the JSON schema) when the
+prompt version's `response_format` asks for one, and the tools it called. The descriptors are
+computed before the payload policy applies and kept in every mode, so they exist for `metadata`
+projects too ([Output descriptors](http-api.md#traces)).
+
+Traces that name a prompt version and belong to no run are that version's production evidence:
+when a watched label moves between two versions, the engine compares their scores and descriptors
+before and after the move ([Production evidence](http-api.md#prompt-drift)), and `GET
+/api/v1/prompts/{name}/outputs` summarises them per version. Traces of eval runs are left out; a
+run's evaluations speak for it.
+
 ## Cost
 
 Cost is computed by the server when a span arrives, from a price table in
@@ -190,7 +221,11 @@ max_field_bytes = 4096
 payloads = "metadata"
 ```
 
-Names, kinds, times, status, model, provider, token counts and cost are stored in every mode. The
+Names, kinds, times, status, model, provider, token counts, cost and output descriptors are stored
+in every mode. Traces a Langfuse connector imports get the same policy: the policy of the
+connector's `import.project`, else the strictest configured one; their inputs and outputs are not
+even requested unless the connector's `import.payloads` is set. Categorical scores are categories a
+user or a judge chose; in `metadata` mode only those that look like identifiers are kept. The
 default is `truncated` because it keeps enough of each prompt to debug with while bounding how much
 is kept; it does **not** remove personal data from the first 4 KiB. Use `metadata` for projects whose
 prompts you must not keep, and the redaction hook below to remove what you can recognise. Spans of

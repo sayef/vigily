@@ -13,8 +13,8 @@ use anyhow::{bail, Result};
 use clap::{Args, Subcommand};
 use vigily_api::client::Client;
 use vigily_api::connectors::{
-    Connector, ConnectorKind, ConnectorPatch, ConnectorState, ConnectorStatus, LogQuery,
-    NewConnector, SyncReport, DEFAULT_LANGFUSE_HOST,
+    Connector, ConnectorKind, ConnectorPatch, ConnectorState, ConnectorStatus, ImportPatch,
+    ImportSettings, LogQuery, NewConnector, SyncReport, DEFAULT_LANGFUSE_HOST,
 };
 use vigily_api::notifications::SecretInput;
 
@@ -125,6 +125,51 @@ pub struct SettingsArgs {
     /// the list when editing; --prompt '' imports every prompt again).
     #[arg(long = "prompt", value_name = "GLOB")]
     pub prompts: Vec<String>,
+    /// Import prompts: true (the default) or false.
+    #[arg(long, value_name = "true|false")]
+    pub import_prompts: Option<bool>,
+    /// Import generations that used a prompt as traces: true or false (the default).
+    #[arg(long, value_name = "true|false")]
+    pub import_traces: Option<bool>,
+    /// Import the scores of imported traces (needs --import-traces true): true or false.
+    #[arg(long, value_name = "true|false")]
+    pub import_scores: Option<bool>,
+    /// Also import the generations' inputs and outputs, stored as the payload policy allows:
+    /// true or false (the default).
+    #[arg(long, value_name = "true|false")]
+    pub import_payloads: Option<bool>,
+    /// The vigily project whose payload policy applies to imported traces ('' for none).
+    #[arg(long, value_name = "PROJECT")]
+    pub import_project: Option<String>,
+    /// Requests to Langfuse's rate-limited API (observations, scores) per minute, and per sync
+    /// (1 to 1000; 20 by default).
+    #[arg(long, value_name = "N")]
+    pub max_requests_per_minute: Option<u32>,
+}
+
+impl SettingsArgs {
+    fn import_patch(&self) -> Option<ImportPatch> {
+        let p = ImportPatch {
+            prompts: self.import_prompts,
+            traces: self.import_traces,
+            scores: self.import_scores,
+            payloads: self.import_payloads,
+            project: self.import_project.clone(),
+        };
+        (p != ImportPatch::default()).then_some(p)
+    }
+
+    fn import(&self) -> Option<ImportSettings> {
+        let p = self.import_patch()?;
+        let d = ImportSettings::default();
+        Some(ImportSettings {
+            prompts: p.prompts.unwrap_or(d.prompts),
+            traces: p.traces.unwrap_or(d.traces),
+            scores: p.scores.unwrap_or(d.scores),
+            payloads: p.payloads.unwrap_or(d.payloads),
+            project: p.project.filter(|x| !x.trim().is_empty()),
+        })
+    }
 }
 
 /// Where secret values come from besides the prompt.
@@ -270,6 +315,37 @@ fn write_connector(out: &mut dyn Write, x: &Connector) -> Result<()> {
         writeln!(out, "  prompts: {}", x.settings.prompts.join(", "))?;
     }
     writeln!(out, "  imported as: {}/<name>", x.folder)?;
+    let i = &x.settings.import;
+    let mut what: Vec<&str> = Vec::new();
+    for (on, name) in [
+        (i.prompts, "prompts"),
+        (i.traces, "traces"),
+        (i.scores, "scores"),
+        (i.payloads, "payloads"),
+    ] {
+        if on {
+            what.push(name);
+        }
+    }
+    writeln!(
+        out,
+        "  imports: {}",
+        if what.is_empty() {
+            "nothing".to_string()
+        } else {
+            what.join(", ")
+        }
+    )?;
+    if let Some(p) = &i.project {
+        writeln!(out, "  payload policy of project: {p}")?;
+    }
+    if i.traces {
+        writeln!(
+            out,
+            "  rate-limited requests: at most {} a minute and a sync",
+            x.settings.max_requests_per_minute
+        )?;
+    }
     for (field, state) in &x.secrets {
         writeln!(out, "  {field}: {}", secret_text(state))?;
     }
@@ -303,6 +379,24 @@ fn write_status(out: &mut dyn Write, s: &ConnectorStatus) -> Result<()> {
          conflicts in all",
         s.prompts, t.versions, t.labels, t.deleted, t.conflicts
     )?;
+    if t.spans > 0 || t.scores > 0 || s.imports.is_some() {
+        writeln!(
+            out,
+            "  traces: {} generations in {} traces, {} scores in all",
+            t.spans, t.traces, t.scores
+        )?;
+    }
+    if let Some(i) = &s.imports {
+        if let Some(at) = i.traces_until {
+            writeln!(out, "  traces imported up to: {}", utc(at))?;
+        }
+        if let Some(at) = i.scores_until {
+            writeln!(out, "  scores imported up to: {}", utc(at))?;
+        }
+        if i.pending {
+            writeln!(out, "  import continues at the next sync")?;
+        }
+    }
     Ok(())
 }
 
@@ -381,6 +475,8 @@ pub async fn connectors(
                         .filter(|p| !p.is_empty())
                         .cloned()
                         .collect(),
+                    import: settings.import(),
+                    max_requests_per_minute: settings.max_requests_per_minute,
                     secrets,
                 })
                 .await
@@ -461,6 +557,8 @@ pub async fn connectors(
                         .cloned()
                         .collect()
                 }),
+                import: settings.import_patch(),
+                max_requests_per_minute: settings.max_requests_per_minute,
                 secrets: secret_inputs(secrets, &ask, remove, read)?,
             };
             if patch == ConnectorPatch::default() {

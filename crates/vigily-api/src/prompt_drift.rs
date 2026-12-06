@@ -296,24 +296,85 @@ pub struct SegmentChange {
     pub rank_biserial: Option<f64>,
 }
 
-/// Behaviour: the evaluations of both versions in one prompt suite.
+/// Where behavioural evidence comes from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BehaviourSource {
+    /// Eval runs of a prompt suite: the same items scored under both versions.
+    #[default]
+    Evals,
+    /// Production traces' scores in the windows before and after a watched label moved. The
+    /// comparison is observational: traffic may differ between the windows.
+    Traces,
+}
+
+impl BehaviourSource {
+    pub fn is_evals(&self) -> bool {
+        *self == BehaviourSource::Evals
+    }
+}
+
+/// The time windows production evidence compares: traces of `from` before a watched label moved,
+/// and traces of `to` after.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TraceWindows {
+    /// The label that moved from `from` to `to`.
+    pub label: String,
+    /// When it moved, UTC microseconds.
+    pub moved_at: i64,
+    /// The window before the move: `[from_start, moved_at)`.
+    pub from_start: i64,
+    /// The window after the move: `[moved_at, to_end)`; `to_end` is now while it is open.
+    pub to_end: i64,
+    /// The window after the move has closed (its days passed, or the label moved again): the
+    /// verdict no longer changes.
+    pub complete: bool,
+    /// Evidence in each window: scored traces for behaviour, outputs for descriptors.
+    pub n_from: usize,
+    pub n_to: usize,
+}
+
+/// Behaviour: the evaluations of both versions in one prompt suite, or (`source: traces`) the
+/// scores of production traces around a label move.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BehaviourCheck {
     pub verdict: BehaviourVerdict,
-    /// The prompt suite's key.
+    /// The prompt suite's key; `traces` for production evidence.
     pub suite: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub experiment: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dataset: Option<String>,
     /// The runs of `from` compared with, newest last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub from_runs: Vec<String>,
     /// The newest finished run of `to`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub to_run: String,
     pub scores: Vec<ScoreChange>,
     /// Segments that changed significantly (`regressed` or `improved`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub segments: Vec<SegmentChange>,
+    #[serde(default, skip_serializing_if = "BehaviourSource::is_evals")]
+    pub source: BehaviourSource,
+    /// For `source: traces`, the windows compared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows: Option<TraceWindows>,
+}
+
+/// The suite name of production evidence.
+pub const TRACES_SUITE: &str = "traces";
+
+/// Outputs: descriptors of production outputs (length, refusals, format validity, tool calls)
+/// before and after a watched label moved, compared like data drift.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OutputsCheck {
+    /// The highest level of the descriptors.
+    pub level: crate::drift::Level,
+    pub windows: TraceWindows,
+    /// One per descriptor present on both sides, corrected for each other by
+    /// Benjamini–Hochberg.
+    pub features: Vec<crate::drift::FeatureDrift>,
 }
 
 /// One check of a verdict, by `check`.
@@ -325,8 +386,10 @@ pub enum DriftCheck {
     Parameters(ParametersCheck),
     /// When an embeddings provider is configured.
     Semantic(SemanticCheck),
-    /// One per prompt suite that evaluated both versions.
+    /// One per prompt suite that evaluated both versions, or one from production traces.
     Behaviour(BehaviourCheck),
+    /// Production output descriptors around a label move.
+    Outputs(OutputsCheck),
     /// A check this client does not know (an engine newer than the client).
     #[serde(other)]
     Other,
@@ -340,7 +403,7 @@ impl DriftCheck {
             DriftCheck::Text(c) => Some(c.level),
             DriftCheck::Parameters(c) => Some(c.level),
             DriftCheck::Semantic(c) => c.level,
-            DriftCheck::Behaviour(_) | DriftCheck::Other => None,
+            DriftCheck::Behaviour(_) | DriftCheck::Outputs(_) | DriftCheck::Other => None,
         }
     }
 }
@@ -681,6 +744,14 @@ pub struct PromptSettings {
     /// Behaviour: how many of the older version's newest runs form the baseline.
     #[serde(default = "window")]
     pub window: usize,
+    /// Production evidence: the days before and after a watched label's move whose traces are
+    /// compared, when no eval run compares the two versions.
+    #[serde(default = "trace_window_days")]
+    pub trace_window_days: u32,
+    /// Production evidence: the fewest traces with a score (or with output descriptors) each
+    /// window needs; below it the verdict is `insufficient`.
+    #[serde(default = "min_traces")]
+    pub min_traces: usize,
     /// The embeddings provider of the semantic check; `none` (off) by default.
     #[serde(default)]
     pub embeddings: EmbeddingSettings,
@@ -706,6 +777,12 @@ fn cumulative_days() -> u32 {
 fn window() -> usize {
     7
 }
+fn trace_window_days() -> u32 {
+    7
+}
+fn min_traces() -> usize {
+    50
+}
 
 impl Default for PromptSettings {
     fn default() -> Self {
@@ -717,6 +794,8 @@ impl Default for PromptSettings {
             notify_on: Vec::new(),
             cumulative_days: cumulative_days(),
             window: window(),
+            trace_window_days: trace_window_days(),
+            min_traces: min_traces(),
             embeddings: EmbeddingSettings::default(),
             prompts: BTreeMap::new(),
             updated_at: None,
@@ -734,6 +813,8 @@ pub struct EffectiveSettings {
     pub notify_on: Vec<BehaviourVerdict>,
     pub cumulative_days: u32,
     pub window: usize,
+    pub trace_window_days: u32,
+    pub min_traces: usize,
     /// Linked schedules from the settings (the engine adds those its configuration links).
     pub schedules: Vec<String>,
     /// Whether the semantic check runs for this prompt: a provider is configured and the prompt
@@ -754,12 +835,49 @@ impl PromptSettings {
             notify_on: o.notify_on.unwrap_or_else(|| self.notify_on.clone()),
             cumulative_days: self.cumulative_days,
             window: self.window,
+            trace_window_days: self.trace_window_days,
+            min_traces: self.min_traces,
             schedules: o.schedules.unwrap_or_default(),
             semantic: self.embeddings.enabled() && o.semantic != Some(false),
         }
     }
 }
 
+/// One version's production outputs and scores, from its traces that belong to no run.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VersionOutputs {
+    pub version: u32,
+    /// LLM outputs (spans) with descriptors.
+    pub outputs: usize,
+    /// The mean of each numeric descriptor (for `refusal`, `json_valid` and `schema_valid`, the
+    /// share of outputs), over the traces that have it.
+    #[serde(default)]
+    pub descriptors: BTreeMap<String, f64>,
+    /// The mean of each numeric or boolean score, with the number of scored traces.
+    #[serde(default)]
+    pub scores: BTreeMap<String, ScoreMean>,
+    /// The first and last trace seen, UTC microseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_at: Option<i64>,
+}
+
+/// A score's mean over a version's traces.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ScoreMean {
+    pub mean: f64,
+    pub n: usize,
+}
+
+/// `GET prompts/{name}/outputs?days=`: each version's production outputs and scores over the last
+/// `days` days (30 by default), newest version first.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PromptOutputs {
+    pub name: String,
+    pub days: u32,
+    pub versions: Vec<VersionOutputs>,
+}
 /// The slow-drift trends of one prompt suite.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PromptSuiteTrends {

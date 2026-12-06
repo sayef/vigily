@@ -1,0 +1,146 @@
+{
+  "schema": {
+    "type": "json_schema",
+    "json_schema": {
+      "name": "answer",
+      "schema": {
+        "type": "object",
+        "required": ["answer", "confidence"],
+        "additionalProperties": false,
+        "properties": {
+          "answer": {"type": "string", "minLength": 1},
+          "confidence": {"type": "number", "minimum": 0, "maximum": 1}
+        }
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "text-with-usage",
+      "output": "Your order ships within two working days.",
+      "output_tokens": 12,
+      "expect": {"output_tokens": 12, "refusal": 0, "tool_calls": 0, "tool_mix": "none"}
+    },
+    {
+      "id": "text-counted",
+      "output": "Your order ships within two working days.",
+      "expect": {"output_tokens": 8}
+    },
+    {
+      "id": "refusal-curly-apostrophe",
+      "output": "I’m sorry, but I can’t help with that request.",
+      "expect": {"refusal": 1}
+    },
+    {
+      "id": "refusal-late-is-not-one",
+      "output": "Here is the full refund policy, step by step, with every exception spelled out for the support team so that each case is handled the same way. Refunds are issued to the original payment method within ten working days after the returned item arrives. Partial refunds apply to opened items. Shipping costs are not refunded unless the item arrived damaged. Gift cards cannot be refunded. If the customer asks for anything else: I cannot help with that.",
+      "expect": {"refusal": 0}
+    },
+    {
+      "id": "openai-chat-completion-tools",
+      "output": {
+        "id": "chatcmpl-synthetic",
+        "choices": [{
+          "index": 0,
+          "message": {
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [
+              {"id": "call-1", "type": "function", "function": {"name": "lookup_order", "arguments": "{}"}},
+              {"id": "call-2", "type": "function", "function": {"name": "lookup_order", "arguments": "{}"}},
+              {"id": "call-3", "type": "function", "function": {"name": "refund", "arguments": "{}"}}
+            ]
+          },
+          "finish_reason": "tool_calls"
+        }]
+      },
+      "output_tokens": 31,
+      "expect": {"tool_calls": 3, "tool_mix": "lookup_order+refund", "refusal": 0}
+    },
+    {
+      "id": "openai-message-refusal-field",
+      "output": {"role": "assistant", "content": null, "refusal": "This request is outside what I can do."},
+      "expect": {"refusal": 1}
+    },
+    {
+      "id": "content-blocks-with-tool-use",
+      "output": {
+        "role": "assistant",
+        "content": [
+          {"type": "text", "text": "Let me look that up."},
+          {"type": "tool_use", "id": "toolu-synthetic", "name": "search_orders", "input": {"q": "A-1"}}
+        ]
+      },
+      "expect": {"tool_calls": 1, "tool_mix": "search_orders", "output_tokens": 6}
+    },
+    {
+      "id": "genai-output-messages",
+      "output": [
+        {"role": "assistant", "parts": [
+          {"type": "text", "content": "Checking the weather."},
+          {"type": "tool_call", "id": "c1", "name": "get_weather", "arguments": {"city": "Example"}}
+        ], "finish_reason": "tool_call"}
+      ],
+      "expect": {"tool_calls": 1, "tool_mix": "get_weather"}
+    },
+    {
+      "id": "responses-api-object",
+      "output": {
+        "id": "resp-synthetic",
+        "output": [
+          {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Done."}]},
+          {"type": "function_call", "name": "create_ticket", "arguments": "{}"}
+        ]
+      },
+      "expect": {"tool_calls": 1, "tool_mix": "create_ticket", "output_tokens": 2}
+    },
+    {
+      "id": "chat-history-counts-the-assistant-only",
+      "output": [
+        {"role": "user", "content": "I cannot help with that, can you?"},
+        {"role": "assistant", "content": "Yes, here is how."}
+      ],
+      "expect": {"refusal": 0, "output_tokens": 6}
+    },
+    {
+      "id": "json-schema-valid",
+      "output": "{\"answer\": \"Two working days.\", \"confidence\": 0.8}",
+      "response_format": "schema",
+      "expect": {"json_valid": 1, "schema_valid": 1}
+    },
+    {
+      "id": "json-schema-missing-field",
+      "output": "{\"answer\": \"Two working days.\"}",
+      "response_format": "schema",
+      "expect": {"json_valid": 1, "schema_valid": 0}
+    },
+    {
+      "id": "json-in-a-code-fence-is-not-json",
+      "output": "```json\n{\"answer\": \"Two working days.\", \"confidence\": 0.8}\n```",
+      "response_format": "schema",
+      "expect": {"json_valid": 0, "schema_valid": 0}
+    },
+    {
+      "id": "json-object-structured-output",
+      "output": {"answer": "Two working days.", "confidence": 0.8},
+      "response_format": {"type": "json_object"},
+      "expect": {"json_valid": 1}
+    },
+    {
+      "id": "json-object-prose",
+      "output": "Two working days.",
+      "response_format": {"type": "json_object"},
+      "expect": {"json_valid": 0}
+    },
+    {
+      "id": "usage-only",
+      "output_tokens": 40,
+      "expect": {"output_tokens": 40}
+    },
+    {
+      "id": "tool-name-that-is-not-an-identifier",
+      "output": {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "look up the order of the customer"}}]},
+      "expect": {"tool_calls": 1, "tool_mix": "other"}
+    }
+  ]
+}

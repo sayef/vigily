@@ -122,10 +122,36 @@ sent twice replaces points instead of adding them. A write to a deleted run is a
 | `POST /api/v1/traces/ingest` | ingest | spans in vigily's JSON form → `{stored}` |
 | `POST /v1/traces` | ingest | OpenTelemetry OTLP/HTTP (JSON), at the root where exporters expect it |
 | `GET /api/v1/traces?run=&model=&status=&since=&until=&q=&prompt=` | read | trace summaries; `prompt` is a prompt name (`support/answer`) or one version (`support/answer@8`) |
-| `GET /api/v1/traces/{id}` | read | one trace with its spans |
+| `GET /api/v1/traces/{id}` | read | one trace with its spans and `scores` |
+| `POST /api/v1/traces/scores` | ingest | `{scores}`: each `{trace_id, name, value, span_id?, id?, at?}` → `{accepted, linked}` |
 | `GET /api/v1/tracing/policy?project=` | read | the payload policy a client applies before sending |
-| `DELETE /api/v1/traces/{id}` | admin | deletes one trace |
+| `DELETE /api/v1/traces/{id}` | admin | deletes one trace with its scores |
 | `POST /api/v1/traces/delete` | admin | `{ids, erase?, force?}` → deletes or erases traces |
+
+**Scores.** A score is user feedback, a judge's grade or a check's verdict on a finished trace:
+`value` is a number, `true`/`false` (stored as 1 or 0, `data_type: boolean`) or a category (a
+string, `data_type: categorical`, at most 64 characters; in `metadata` payload mode only
+categories made of letters, digits, `_`, `-`, `.` and `:` are kept). `name` is 1 to 128 characters.
+A score with the `id` of a stored one replaces it; without an `id`, the trace's score of the same
+name on the same span is replaced. `at` (UTC microseconds) is when it was given, the time it arrives
+by default. A stored score is `{id, trace_id, span_id?, name, data_type, value?, category?, source,
+at, prompt?}`; `source` is `api`, or `langfuse` for [imported](#connectors) ones, and `prompt` is
+the prompt version of the trace when the score arrived. Scores of traces that belong to no run and
+name a prompt version are that version's production evidence (`linked`): see
+[production evidence](#prompt-drift). Send scores after the trace's spans, so the trace and its
+prompt version are known; the SDK's `vigily.tracing.score()` does so.
+
+**Output descriptors.** Each LLM span (kind `llm`, or a model with usage or an output) gets
+`descriptors`, computed from the output as sent, before the payload policy cuts or drops it, and
+kept in every payload mode: `output_tokens` (the reported output tokens, else the output's words
+and punctuation counted), `refusal` (1 when the answer opens with a refusal phrase such as "I can't
+help with" in its first 400 characters, or the provider marked it as a refusal), `json_valid` and
+`schema_valid` (when the prompt version's `response_format` asks for JSON or carries a JSON schema;
+the schema check covers `type`, `enum`, `const`, `properties`, `required`, `additionalProperties`,
+`items`, length and range limits, `anyOf`, `oneOf` and `allOf`), `tool_calls` (how many) and
+`tool_mix` (the distinct tools, sorted and joined by `+`, or `none`). Outputs are read as plain
+text, chat messages (with OpenTelemetry GenAI `parts`), content blocks (`text` and `tool_use`), and
+OpenAI chat completions and Responses API objects.
 
 ## Prompts
 
@@ -147,6 +173,7 @@ newest version and cannot be set. The `vigily prompts` commands use these routes
 | `GET /api/v1/prompts/{name}/diff?from=&to=` | read | the drift verdict of two versions with the side-by-side `blocks` |
 | `GET /api/v1/prompts/{name}/drift` | read | `{name, verdicts}`: every verdict computed for the prompt, newest `to` first |
 | `GET /api/v1/prompts/{name}/calibration` | read | `{name, steps, quantiles, thresholds, levels}`: the text distance of each step of the history |
+| `GET /api/v1/prompts/{name}/outputs?days=` | read | `{name, days, versions}`: per version `{version, outputs, descriptors, scores, first_at?, last_at?}` over the last `days` (30, at most 365), newest version first: the mean of each output descriptor and each score (`{mean, n}`) of the version's production traces |
 | `GET /api/v1/prompts/{name}/trends` | read | `{name, suites}`: per prompt suite `{key, experiment?, dataset?, trends}`, slow drift of each score across versions ([slow drift](drift.md#slow-drift)); shifts add `from_version` and `to_version` |
 | `GET /api/v1/prompts/settings` | read | the drift settings (below) |
 | `PUT /api/v1/prompts/settings` | admin | the whole settings with the `version` read → the saved settings; 409 when they changed since |
@@ -333,6 +360,42 @@ The engine checks evaluated versions on its drift tick (every 30 seconds): each 
 the evaluated version before it in the same prompt suite, and the newest against a watched label's
 version. The diff route computes the evidence on demand.
 
+**Production evidence.** Traces that name a prompt version and belong to no run (sent to vigily, or
+[imported from Langfuse](#connectors)) are production traffic. When a watched label moves from
+version A to B, the drift tick compares the traces of A that started in the `trace_window_days` (7)
+before the move with the traces of B that started in the `trace_window_days` after it, and before
+the label's next move:
+
+- **Scores**, when no prompt suite evaluated both versions: a `behaviour` check with `source:
+  traces`. Each trace's scores of one name are averaged, so each trace counts once; numeric and
+  boolean scores are compared by the Mann–Whitney U test (the windows hold different traces),
+  one-sided, with the rank-biserial correlation, the two-sample minimum detectable effect and
+  Benjamini–Hochberg across the scores, and the same decision as for prompt suites. A score with
+  fewer than `min_traces` (50) scored traces in either window is `insufficient`.
+- **Outputs**, whatever the evals say: an `outputs` check comparing the output descriptors like
+  [data drift](drift.md): PSI and Kolmogorov–Smirnov for `output_tokens` and `tool_calls`,
+  Jensen–Shannon and chi-squared for the shares (`refusal`, `json_valid`, `schema_valid`) and
+  `tool_mix`, at least 100 outputs a side, Benjamini–Hochberg across the descriptors.
+
+```json
+{"check": "behaviour", "verdict": "regressed", "suite": "traces", "source": "traces",
+ "windows": {"label": "production", "moved_at": 1796520388617000, "from_start": 1795915588617000,
+             "to_end": 1796520388633000, "complete": false, "n_from": 120, "n_to": 120},
+ "scores": [{"score": "helpfulness", "verdict": "regressed", "from": 0.8, "to": 0.6, "delta": -0.2,
+   "n": 120, "higher_is_better": true, "test": "mann-whitney u", "p": 1e-20,
+   "p_adjusted": 1e-20, "rank_biserial": -0.89, "mde": 0.03, "min_effect": 0.02,
+   "regressions": 0, "fixed": 0}]}
+{"check": "outputs", "level": "drift", "windows": {...},
+ "features": [{"feature": "refusal", "kind": "categorical", "n_baseline": 120, "n_current": 120,
+   "js": 0.14, "chi_squared": {"statistic": 34.3, "df": 1.0, "p": 4.8e-09}, "p_adjusted": 7.9e-09,
+   "level": "drift", ...}]}
+```
+
+A verdict from traces is observational: the traffic of the two windows may differ (the day of the
+week, a campaign, the users), and its explanation says so in its own line. `windows.complete` turns
+true once the window after the move has closed; until then each tick that sees more evidence
+computes the verdict again. Moves older than twice `trace_window_days` are not checked again.
+
 **Alerts.** The pair with the highest level sends one `prompt_drift` alert when that level reaches
 `alert_level` (`moderate`): a warning for moderate, critical for major. Its dedupe key
 `prompt/{name}/{from}->{to}/static` keeps a label moved back and forth from repeating it. The alert
@@ -345,6 +408,9 @@ A behavioural `regressed` score sends a `prompt_drift` alert with `prompt_drift.
 when |Δ| is at least twice the minimum effect, deduplicated as
 `prompt/{name}/{from}->{to}/behaviour/{score}` (`{score}@{key}={value}` for a segment that
 regressed). `improved`, `no_change` and `insufficient` send alerts only when listed in `notify_on`.
+A regression found in production traces alerts the same way, its detail naming the scored traces
+and the observational caveat. An `outputs` check whose level is `drift` sends one warning,
+deduplicated as `prompt/{name}/{from}->{to}/outputs`, naming the descriptors that shifted.
 
 **Linked schedules.** The schedules a prompt's settings list (`prompts.{name}.schedules`) and those
 whose configuration names it (`prompt = "..."`) start once per version with
@@ -377,7 +443,7 @@ Pending slots are stored, so they survive a restart of the engine.
 {"version": 2,
  "thresholds": {"text_moderate": 0.05, "text_major": 0.25, "temperature": 0.3},
  "watched_labels": ["production"], "alert_level": "moderate", "notify_on": [],
- "cumulative_days": 30, "window": 7,
+ "cumulative_days": 30, "window": 7, "trace_window_days": 7, "min_traces": 50,
  "embeddings": {"provider": "openai-compatible", "url": "https://embeddings.example.com",
                 "model": "example-embed"},
  "prompts": {"support/answer": {"alert_level": "major", "watched_labels": ["production", "staging"],
@@ -388,7 +454,9 @@ Pending slots are stored, so they survive a restart of the engine.
 `prompts` overrides `thresholds`, `watched_labels`, `alert_level` and `notify_on` per prompt name,
 lists its linked `schedules` (each must exist in the configuration), and with `semantic: false`
 keeps that prompt's text out of the semantic check. `window` (1 to 100) is how
-many runs of the older version form the behavioural baseline.
+many runs of the older version form the behavioural baseline. `trace_window_days` (1 to 90) and
+`min_traces` (10 to 100 000) set the windows and the fewest scored traces per window of
+production evidence.
 `alert_level` is `cosmetic`, `minor`, `moderate` or `major`. The thresholds need `0 < text_moderate <
 text_major <= 1`, and `cumulative_days` 1 to 365. Saving writes `prompts.settings` to the audit trail.
 
@@ -406,18 +474,19 @@ embeddings server needs `[network] allow_private_networks`. Calibrating writes
 ## Connectors
 
 A connector imports prompts from Langfuse: every version, the labels that point at them and the
-prompt's tags, as read-only prompts named `langfuse/<connector>/<name>`. The `vigily connectors`
-commands use these routes.
+prompt's tags, as read-only prompts named `langfuse/<connector>/<name>`. It can also import the
+generations that used those prompts as traces, and their scores (off by default). The `vigily
+connectors` commands use these routes.
 
 | Method and path | Scope | Answer |
 |---|---|---|
 | `GET /api/v1/connectors` | read | `{connectors}`: each `{id, name, kind, enabled, settings, secrets, folder, webhook_path, status, created_at, updated_at, changed_by?}`, secrets as states only |
-| `POST /api/v1/connectors` | admin | `{name, kind?, enabled?, host?, public_key, interval?, resolve?, prompts?, secrets}` → 201 with the connector |
+| `POST /api/v1/connectors` | admin | `{name, kind?, enabled?, host?, public_key, interval?, resolve?, prompts?, import?, max_requests_per_minute?, secrets}` → 201 with the connector |
 | `GET /api/v1/connectors/{id}` | read | one connector |
-| `PATCH /api/v1/connectors/{id}` | admin | `{enabled?, host?, public_key?, interval?, resolve?, prompts?, secrets?}` → the connector; the name cannot change |
+| `PATCH /api/v1/connectors/{id}` | admin | `{enabled?, host?, public_key?, interval?, resolve?, prompts?, import?, max_requests_per_minute?, secrets?}` → the connector; the name cannot change, and `import` changes only the fields it holds |
 | `DELETE /api/v1/connectors/{id}?prompts=keep\|delete` | admin | removes the connector, its secrets, status and log → `{deleted, prompts_deleted}`; its prompts stay unless `prompts=delete` |
-| `GET /api/v1/connectors/{id}/status` | read | `{state, last_sync?, last_success_at?, last_error?, failures, prompts, totals, next_sync_at?}` |
-| `GET /api/v1/connectors/{id}/log?kind=&limit=` | read | `{entries}`: each `{at, level, kind, prompt?, version?, message}`, newest first; `kind` is `sync`, `conflict` or `webhook` |
+| `GET /api/v1/connectors/{id}/status` | read | `{state, last_sync?, last_success_at?, last_error?, failures, prompts, totals, next_sync_at?, imports?}` |
+| `GET /api/v1/connectors/{id}/log?kind=&limit=` | read | `{entries}`: each `{at, level, kind, prompt?, version?, message}`, newest first; `kind` is `sync`, `conflict`, `webhook` or `import` |
 | `POST /api/v1/connectors/{id}/sync` | admin | syncs now and answers the report `{trigger, full, prompt?, started_at, finished_at, ok, counts, requests, error?}`; 409 when disabled |
 | `POST /api/v1/connectors/{id}/webhook` | open | a Langfuse prompt-version event, signed → 202 `{event, prompt?}`, or 200 with `duplicate: true` for an event id seen in the last 24 hours |
 
@@ -426,7 +495,11 @@ default; other Langfuse Cloud regions (`https://us.cloud.langfuse.com`, ...) and
 addresses work too, as an http(s) URL without user name, query or fragment. `public_key` is the
 project's public key (`pk-lf-...`). `interval` is the polling interval in seconds, 60 to 86 400 (300
 by default). `resolve: true` also stores each version's resolved template. `prompts` is a list of
-glob patterns on Langfuse names (`*` any characters, `?` one); empty imports every prompt. The
+glob patterns on Langfuse names (`*` any characters, `?` one); empty imports every prompt, and
+imported generations are filtered by their prompt the same way. `import` is `{prompts, traces,
+scores, payloads, project?}`, by default `{"prompts": true, "traces": false, "scores": false,
+"payloads": false}`; `scores` needs `traces`. `max_requests_per_minute` (1 to 1 000, 20 by default)
+bounds the rate-limited requests of the trace and score imports. The
 `name` (1 to 64 letters, digits, `.`, `_`, `-`) is the folder of the imported prompts, so it is
 fixed. Secret fields are `secret_key` (required) and `webhook_secret` (optional), set as
 `{"value": "..."}` or `{"env": "NAME"}` like a channel's and answered as
@@ -447,9 +520,55 @@ webhooks never store one twice. A version the source no longer lists is kept, ma
 times, waiting 2 and 4 seconds, after a connection error, 408, 429 or 5xx; a `Retry-After` in
 seconds is waited for as given, up to two minutes. 401 and 403 are not retried.
 
+**Trace and score imports.** With `import.traces`, a polling or manual sync (not a webhook's) also
+reads Langfuse's generations: `GET /api/public/v2/observations?type=GENERATION` over a time window,
+1 000 a page, following `meta.cursor` until it is absent (a page may be empty and still carry one).
+The request names the field groups it reads (`fields=core,basic,time,usage,model,prompt,metadata,metrics`,
+and `io` with `import.payloads`); fields of a group not requested are absent. Self-hosted Langfuse
+before v3 answers 404 there; the import then reads `GET /api/public/observations` page by page,
+and says so in the log. Langfuse Cloud removed that deprecated v1 endpoint, and the v1 and v2
+score lists, on 2026-11-16, so the fallbacks only matter for self-hosted instances. Generations without a prompt, or
+whose prompt `prompts` filters out, are skipped. Each one becomes a span of a trace with `source:
+langfuse`:
+
+| Langfuse | vigily |
+|---|---|
+| `traceId`, `id`, `parentObservationId` | trace, span and parent ids `lf_<id>` (an id that is not 1 to 61 letters, digits, `-` or `_` becomes `lf_` and its 128-bit FNV-1a hash) |
+| `name`, `startTime`, `endTime` | name, start and end (start plus `latency` from `metrics` only when `endTime` is absent) |
+| `model` (or `providedModelName`) | `model`, priced from the engine's price table |
+| `usageDetails` (or `usage`) | `usage`: input, output and cached tokens |
+| `totalCost` (or `costDetails.total`) | attribute `langfuse.cost` |
+| `completionStartTime` − `startTime` (else `timeToFirstToken` from `metrics`) | attribute `langfuse.time_to_first_token_ms` |
+| `level: ERROR`, `statusMessage` | status `error` and its message |
+| `promptName`, `promptVersion` | `prompt: {name: "langfuse/<connector>/<promptName>", version}` |
+| `modelParameters`, `metadata`, `environment` | attributes `gen_ai.request.<key>`, `langfuse.metadata.<key>`, `langfuse.environment` |
+| `input`, `output` | only with `import.payloads` |
+
+The timestamps are preferred because their unit is unambiguous. Langfuse does not document the
+unit of `latency` and `timeToFirstToken`; when vigily falls back to them, it assumes seconds.
+
+Imported spans pass the same ingest as spans sent to vigily: the [payload policy](tracing.md) of
+`import.project` (without one, the strictest configured policy, as for any trace whose project is
+unknown), the price table and the output descriptors. Without `import.payloads`, inputs and outputs
+are not requested (the observations' `fields` leave out `io`), so imported traces hold metadata
+only. With `import.scores`, the sync then reads `GET /api/public/v3/scores` (or, on 404, `GET
+/api/public/v2/scores` by page) 100 a page, and keeps the scores whose trace was imported as
+[trace scores](#traces) with `source: langfuse`: `NUMERIC` as numbers, `BOOLEAN` as 1 or 0,
+`CATEGORICAL` as categories. Comments are not imported. Scores are read only up to the time the
+generations are complete, so each score's trace is stored before it.
+
+Ids come from the upstream ids, so a generation or score read twice is stored once (a score read
+again replaces itself). Each window starts five minutes before the last one ended, for data Langfuse
+ingests late; the first one starts 30 days back. Observations and scores count against
+`max_requests_per_minute`: they are spaced evenly, and one sync sends at most that many. An import
+larger than that keeps its window and cursor and continues at the next sync (`imports.pending`,
+and a log entry of kind `import`). Prompt requests are not rate-limited by Langfuse and do not count.
+
 **Status.** `state` is `never`, `ok`, `retrying` (the last sync failed), `failing` (three or more in
 a row failed) or `disabled`. `counts` and `totals` hold `{prompts, versions, labels, deleted,
-conflicts}`. When a connector reaches three failures in a row, it raises one `connector_failed`
+conflicts}`, and with imports `traces` (new traces), `spans` (generations stored) and `scores`.
+`imports` is `{traces_until?, scores_until?, backfill_from?, pending?}`: everything that started
+(traces) or was given (scores) between `backfill_from` and those times is imported. When a connector reaches three failures in a row, it raises one `connector_failed`
 alert (critical) for that run of failures, routed by the [routing rules](#routing-rules) like any
 alert; after a successful sync, a new run of failures raises a new one.
 

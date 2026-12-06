@@ -1,8 +1,11 @@
 //! Langfuse connectors against a mock of Langfuse's public API in this process. The mock answers
 //! the prompt endpoints with the shapes of Langfuse's OpenAPI specification (`GET
-//! /api/public/v2/prompts`, `GET /api/public/v2/prompts/{name}`), checks HTTP Basic
-//! authentication, and can throttle (429 with `Retry-After`) or fail. Every key, secret and prompt
-//! here is synthetic.
+//! /api/public/v2/prompts`, `GET /api/public/v2/prompts/{name}`), the observation and score
+//! endpoints the optional imports read (`GET /api/public/v2/observations` and `GET
+//! /api/public/v3/scores` with cursors, and the page-numbered `GET /api/public/observations` and
+//! `GET /api/public/v2/scores` of older self-hosted versions), checks HTTP Basic authentication,
+//! and can throttle (429 with `Retry-After`) or fail. Every key, secret, prompt, generation and
+//! score here is synthetic.
 
 #![recursion_limit = "256"]
 
@@ -60,6 +63,16 @@ struct Mock {
     down: bool,
     /// Requests seen: path and query.
     seen: Vec<String>,
+    /// Observations, in any order (the API answers newest first).
+    observations: Vec<Value>,
+    /// Scores, in any order.
+    scores: Vec<Value>,
+    /// Rows per page of observations and scores, whatever `limit` asks (0: as asked).
+    rows_per_page: usize,
+    /// Answer one empty page that still carries a cursor when a cursor page starts here.
+    empty_at: Option<usize>,
+    /// No v2 observations and no v3 scores (self-hosted Langfuse before v3).
+    legacy: bool,
 }
 
 type Shared = Arc<Mutex<Mock>>;
@@ -301,12 +314,241 @@ async fn one(
     }
 }
 
+fn query_time(q: &BTreeMap<String, String>, k: &str) -> Option<i64> {
+    q.get(k).map(|t| {
+        chrono::DateTime::parse_from_rfc3339(t)
+            .unwrap()
+            .timestamp_micros()
+    })
+}
+
+fn row_time(v: &Value, k: &str) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(v[k].as_str().unwrap())
+        .unwrap()
+        .timestamp_micros()
+}
+
+/// The rows of `all` in `[from, to)` of field `time`, newest first.
+fn in_window(
+    all: &[Value],
+    q: &BTreeMap<String, String>,
+    time: &str,
+    from: &str,
+    to: &str,
+) -> Vec<Value> {
+    let (lo, hi) = (query_time(q, from), query_time(q, to));
+    let mut rows: Vec<Value> = all
+        .iter()
+        .filter(|v| lo.is_none_or(|t| row_time(v, time) >= t))
+        .filter(|v| hi.is_none_or(|t| row_time(v, time) < t))
+        .cloned()
+        .collect();
+    rows.sort_by_key(|v| std::cmp::Reverse(row_time(v, time)));
+    rows
+}
+
+/// One cursor page: the cursor is the offset, `e<offset>` for the empty page served once.
+fn cursor_page(m: &mut Mock, rows: Vec<Value>, q: &BTreeMap<String, String>) -> Response {
+    let limit: usize = q.get("limit").and_then(|l| l.parse().ok()).unwrap_or(50);
+    let size = if m.rows_per_page > 0 {
+        m.rows_per_page.min(limit)
+    } else {
+        limit
+    };
+    let cursor = q.get("cursor").cloned().unwrap_or_default();
+    let (offset, after_empty) = match cursor.strip_prefix('e') {
+        Some(o) => (o.parse().unwrap(), true),
+        None => (cursor.parse().unwrap_or(0), false),
+    };
+    if !after_empty && m.empty_at == Some(offset) && offset > 0 {
+        m.empty_at = None;
+        return Json(json!({"data": [], "meta": {"cursor": format!("e{offset}")}})).into_response();
+    }
+    let page: Vec<Value> = rows.iter().skip(offset).take(size).cloned().collect();
+    let next = offset + page.len();
+    let meta = if next < rows.len() {
+        json!({"cursor": next.to_string()})
+    } else {
+        json!({})
+    };
+    Json(json!({"data": page, "meta": meta})).into_response()
+}
+
+/// One numbered page, as the older endpoints answer.
+fn numbered_page(m: &Mock, rows: Vec<Value>, q: &BTreeMap<String, String>) -> Response {
+    let limit: usize = q.get("limit").and_then(|l| l.parse().ok()).unwrap_or(50);
+    let size = if m.rows_per_page > 0 {
+        m.rows_per_page.min(limit)
+    } else {
+        limit
+    };
+    let page: usize = q.get("page").and_then(|p| p.parse().ok()).unwrap_or(1);
+    let data: Vec<Value> = rows
+        .iter()
+        .skip((page - 1) * size)
+        .take(size)
+        .cloned()
+        .collect();
+    Json(
+        json!({"data": data, "meta": {"page": page, "limit": size, "totalItems": rows.len(),
+                                       "totalPages": rows.len().div_ceil(size)}}),
+    )
+    .into_response()
+}
+
+fn not_found() -> Response {
+    (StatusCode::NOT_FOUND, Json(json!({"message": "Not found"}))).into_response()
+}
+
+/// Observations of `type` in the window; inputs and outputs only when `fields` asks for `io`, and
+/// `completionStartTime` only when it asks for `time`, and latency and time to first token only
+/// when it asks for `metrics` (the v1 endpoint has no
+/// `fields` and always answers them).
+fn observation_rows(m: &Mock, q: &BTreeMap<String, String>, v2: bool) -> Vec<Value> {
+    let group = |g: &str| {
+        !v2 || q
+            .get("fields")
+            .is_some_and(|f| f.split(',').any(|x| x == g))
+    };
+    let (io, time, metrics) = (group("io"), group("time"), group("metrics"));
+    in_window(
+        &m.observations,
+        q,
+        "startTime",
+        "fromStartTime",
+        "toStartTime",
+    )
+    .into_iter()
+    .filter(|o| q.get("type").is_none_or(|t| o["type"] == t.as_str()))
+    .map(|mut o| {
+        let m = o.as_object_mut().unwrap();
+        if !io {
+            m.remove("input");
+            m.remove("output");
+        }
+        // Fields of a group not requested are absent, not null.
+        if !time {
+            m.remove("completionStartTime");
+        }
+        if !metrics {
+            m.remove("latency");
+            m.remove("timeToFirstToken");
+        }
+        o
+    })
+    .collect()
+}
+
+async fn observations_v2(
+    State(m): State<Shared>,
+    headers: HeaderMap,
+    Query(q): Query<BTreeMap<String, String>>,
+) -> Response {
+    let mut m = m.lock().unwrap();
+    if let Some(r) = gate(&mut m, &headers, format!("observations v2 {q:?}")) {
+        return r;
+    }
+    if m.legacy {
+        return not_found();
+    }
+    let rows = observation_rows(&m, &q, true);
+    cursor_page(&mut m, rows, &q)
+}
+
+async fn observations_v1(
+    State(m): State<Shared>,
+    headers: HeaderMap,
+    Query(q): Query<BTreeMap<String, String>>,
+) -> Response {
+    let mut m = m.lock().unwrap();
+    if let Some(r) = gate(&mut m, &headers, format!("observations v1 {q:?}")) {
+        return r;
+    }
+    let rows = observation_rows(&m, &q, false);
+    numbered_page(&m, rows, &q)
+}
+
+async fn scores_v3(
+    State(m): State<Shared>,
+    headers: HeaderMap,
+    Query(q): Query<BTreeMap<String, String>>,
+) -> Response {
+    let mut m = m.lock().unwrap();
+    if let Some(r) = gate(&mut m, &headers, format!("scores v3 {q:?}")) {
+        return r;
+    }
+    if m.legacy {
+        return not_found();
+    }
+    let rows = in_window(&m.scores, &q, "timestamp", "fromTimestamp", "toTimestamp");
+    cursor_page(&mut m, rows, &q)
+}
+
+async fn scores_v2(
+    State(m): State<Shared>,
+    headers: HeaderMap,
+    Query(q): Query<BTreeMap<String, String>>,
+) -> Response {
+    let mut m = m.lock().unwrap();
+    if let Some(r) = gate(&mut m, &headers, format!("scores v2 {q:?}")) {
+        return r;
+    }
+    let rows = in_window(&m.scores, &q, "timestamp", "fromTimestamp", "toTimestamp");
+    numbered_page(&m, rows, &q)
+}
+
+/// A generation as Langfuse answers it (fields of the v2 observations endpoint).
+fn generation(
+    id: &str,
+    trace: &str,
+    prompt: Option<(&str, u32)>,
+    start: i64,
+    output: Value,
+) -> Value {
+    json!({
+        "id": id, "traceId": trace, "type": "GENERATION", "name": "answer",
+        "startTime": iso(start), "endTime": iso(start + 800_000),
+        "completionStartTime": iso(start + 300_000),
+        // A different value than the timestamps give, so a test sees which one was used.
+        "latency": 0.9, "timeToFirstToken": 0.2,
+        "model": "example-model", "modelParameters": {"temperature": 0.2},
+        "usageDetails": {"input": 120, "output": 24, "total": 144},
+        "costDetails": {"total": 0.0012}, "totalCost": 0.0012,
+        "level": "DEFAULT", "statusMessage": null, "parentObservationId": null,
+        "promptId": prompt.map(|_| "synthetic-prompt-id"),
+        "promptName": prompt.map(|p| p.0), "promptVersion": prompt.map(|p| p.1),
+        "metadata": {"tenant": "example", "attempt": 1},
+        "environment": "production",
+        "input": [{"role": "user", "content": "Synthetic question"}],
+        "output": output
+    })
+}
+
+/// A score as Langfuse answers it.
+fn lf_score(id: &str, trace: &str, name: &str, value: Value, data_type: &str, at: i64) -> Value {
+    let (num, text) = match &value {
+        Value::String(s) => (Value::Null, Value::String(s.clone())),
+        v => (v.clone(), Value::Null),
+    };
+    json!({
+        "id": id, "traceId": trace, "observationId": null, "sessionId": null,
+        "name": name, "value": num, "stringValue": text, "dataType": data_type,
+        "source": "API", "comment": "Synthetic comment that is never imported",
+        "timestamp": iso(at), "createdAt": iso(at), "updatedAt": iso(at),
+        "environment": "production"
+    })
+}
+
 /// Starts the mock; answers its base URL and state.
 async fn langfuse(m: Mock) -> (String, Shared) {
     let shared: Shared = Arc::new(Mutex::new(m));
     let app = Router::new()
         .route("/api/public/v2/prompts", get(list))
         .route("/api/public/v2/prompts/{name}", get(one))
+        .route("/api/public/v2/observations", get(observations_v2))
+        .route("/api/public/observations", get(observations_v1))
+        .route("/api/public/v3/scores", get(scores_v3))
+        .route("/api/public/v2/scores", get(scores_v2))
         .with_state(shared.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -379,6 +621,7 @@ fn engine_with(config: Config) -> App {
                     max_retry_after: Duration::from_secs(5),
                     timeout: Duration::from_secs(5),
                     page_limit: 2,
+                    minute: Duration::from_millis(600),
                 },
                 tick: Duration::from_millis(50),
             },
@@ -1416,4 +1659,501 @@ async fn enabled_connectors_sync_in_the_background() {
     )
     .await;
     assert_eq!(s, StatusCode::CONFLICT);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Trace and score imports
+
+const HOUR: i64 = 3_600_000_000;
+
+/// Generations of the project's prompts over the last hours, and their scores; `now` is the
+/// engine's clock. Around them: a span (not a generation), a generation without a prompt, one
+/// older than the backfill, and a failed one.
+fn traffic(m: &mut Mock, now: i64) {
+    let ok = |s: &str| json!(s);
+    m.observations = vec![
+        generation(
+            "g1",
+            "t1",
+            Some(("support/answer", 2)),
+            now - 5 * HOUR,
+            ok("Answer A"),
+        ),
+        generation(
+            "g2",
+            "t1",
+            Some(("support/answer", 2)),
+            now - 5 * HOUR + 1_000_000,
+            ok("Answer B"),
+        ),
+        generation(
+            "g3",
+            "t2",
+            Some(("support/answer", 2)),
+            now - 4 * HOUR,
+            ok("Answer C"),
+        ),
+        generation(
+            "g4",
+            "t3",
+            Some(("support/answer", 2)),
+            now - 3 * HOUR,
+            ok("Answer D"),
+        ),
+        generation(
+            "g5",
+            "t4",
+            Some(("triage", 1)),
+            now - 2 * HOUR,
+            ok("billing"),
+        ),
+        // Within the five minutes every window reads again.
+        generation(
+            "g6",
+            "t5",
+            Some(("support/answer", 3)),
+            now - 60_000_000,
+            ok("Answer E"),
+        ),
+        generation("n1", "t6", None, now - 2 * HOUR, ok("Answer F")),
+        generation(
+            "old",
+            "t7",
+            Some(("support/answer", 1)),
+            now - 40 * 24 * HOUR,
+            ok("Answer G"),
+        ),
+    ];
+    let mut failed = generation(
+        "e1",
+        "t8",
+        Some(("support/answer", 2)),
+        now - HOUR,
+        Value::Null,
+    );
+    failed["level"] = json!("ERROR");
+    failed["statusMessage"] = json!("TimeoutError: the provider did not answer");
+    // Without timestamps beyond the start: the `metrics` fields are the fallback.
+    for k in ["endTime", "completionStartTime"] {
+        failed.as_object_mut().unwrap().remove(k);
+    }
+    m.observations.push(failed);
+    let mut span = generation("s1", "t1", None, now - 5 * HOUR, ok("x"));
+    span["type"] = json!("SPAN");
+    m.observations.push(span);
+    let mut on_span = lf_score(
+        "sc6",
+        "t3",
+        "helpfulness",
+        json!(0.4),
+        "NUMERIC",
+        now - 3 * HOUR,
+    );
+    on_span["observationId"] = json!("g4");
+    m.scores = vec![
+        lf_score(
+            "sc1",
+            "t1",
+            "helpfulness",
+            json!(0.9),
+            "NUMERIC",
+            now - 4 * HOUR,
+        ),
+        lf_score("sc2", "t1", "thumbs", json!(1), "BOOLEAN", now - 4 * HOUR),
+        lf_score(
+            "sc3",
+            "t2",
+            "topic",
+            json!("billing"),
+            "CATEGORICAL",
+            now - 4 * HOUR,
+        ),
+        lf_score(
+            "sc4",
+            "t3",
+            "topic",
+            json!("the customer was upset"),
+            "CATEGORICAL",
+            now - 3 * HOUR,
+        ),
+        // Its trace was not imported (no prompt).
+        lf_score(
+            "sc5",
+            "t6",
+            "helpfulness",
+            json!(0.1),
+            "NUMERIC",
+            now - 2 * HOUR,
+        ),
+        on_span,
+    ];
+    m.rows_per_page = 2;
+}
+
+/// Syncs until the import is no longer pending; answers the number of syncs.
+async fn sync_until_imported(app: &App, id: &str) -> usize {
+    for n in 1..=12 {
+        let r = sync(app, id).await;
+        assert_eq!(r["ok"], true, "{r}");
+        let (_, c) = admin(app, "GET", &format!("/api/v1/connectors/{id}"), None).await;
+        if c["status"]["imports"]["pending"] != true {
+            return n;
+        }
+    }
+    panic!("the import did not finish in 12 syncs");
+}
+
+async fn trace(app: &App, id: &str) -> Value {
+    let (s, v) = admin(app, "GET", &format!("/api/v1/traces/{id}"), None).await;
+    assert_eq!(s, StatusCode::OK, "{id}: {v}");
+    v
+}
+
+#[tokio::test]
+async fn traces_and_scores_import_within_the_request_budget_and_once() {
+    let mut m = project();
+    let now = vigily_core::now_micros();
+    traffic(&mut m, now);
+    m.empty_at = Some(4);
+    m.throttle = 1;
+    let (url, mock) = langfuse(m).await;
+    let app = engine();
+    let id = add(
+        &app,
+        "team",
+        &url,
+        json!({"import": {"traces": true, "scores": true}, "max_requests_per_minute": 3}),
+    )
+    .await;
+
+    // The first sync spends its three rate-limited requests on generations and stops there.
+    let r = sync(&app, &id).await;
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["counts"]["versions"], 7);
+    // Newest first, two a page: two generations, then one (the other has no prompt), then an
+    // empty page that still carries a cursor.
+    assert_eq!(r["counts"]["spans"], 3, "{r}");
+    let (_, c) = admin(&app, "GET", &format!("/api/v1/connectors/{id}"), None).await;
+    assert_eq!(c["status"]["imports"]["pending"], true, "{c}");
+    assert!(c["status"]["imports"]["traces_until"].is_null());
+    assert_eq!(c["settings"]["import"]["traces"], true);
+    assert_eq!(c["settings"]["max_requests_per_minute"], 3);
+    let paused = log(&app, &id, "import").await;
+    assert!(paused[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("budget of 3 requests"));
+
+    let more = sync_until_imported(&app, &id).await;
+    assert_eq!(
+        more, 2,
+        "generations in two syncs, scores in the second and third"
+    );
+    let (_, c) = admin(&app, "GET", &format!("/api/v1/connectors/{id}"), None).await;
+    let totals = &c["status"]["totals"];
+    assert_eq!(totals["spans"], 7, "{c}");
+    assert_eq!(totals["traces"], 6);
+    assert_eq!(totals["scores"], 5);
+    assert!(c["status"]["imports"]["scores_until"].is_i64());
+
+    // Traces: imported, linked to the imported prompt versions, metadata only.
+    let (_, list) = admin(&app, "GET", "/api/v1/traces", None).await;
+    let ids: Vec<&str> = list["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["lf_t5", "lf_t8", "lf_t4", "lf_t3", "lf_t2", "lf_t1"]);
+    assert!(list["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|t| t["source"] == "langfuse"));
+    let t1 = trace(&app, "lf_t1").await;
+    assert_eq!(t1["spans"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        t1["trace"]["prompts"],
+        json!([{"name": "langfuse/team/support/answer", "version": 2}])
+    );
+    let g1 = &t1["spans"][0];
+    assert_eq!(g1["span_id"], "lf_g1");
+    assert_eq!(g1["kind"], "llm");
+    assert_eq!(g1["model"], "example-model");
+    assert_eq!(g1["usage"]["output_tokens"], 24);
+    assert_eq!(
+        g1["end_time"].as_i64().unwrap() - g1["start_time"].as_i64().unwrap(),
+        800_000
+    );
+    assert!(g1["input"].is_null() && g1["output"].is_null(), "{g1}");
+    assert_eq!(g1["descriptors"], json!({"output_tokens": 24}));
+    assert_eq!(g1["attributes"]["langfuse.cost"], 0.0012);
+    assert_eq!(g1["attributes"]["gen_ai.request.temperature"], 0.2);
+    assert_eq!(g1["attributes"]["langfuse.metadata.tenant"], "example");
+    // From the timestamps, which win over the `metrics` fields.
+    assert_eq!(g1["attributes"]["langfuse.time_to_first_token_ms"], 300.0);
+    let names: Vec<&str> = t1["scores"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["helpfulness", "thumbs"]);
+    assert_eq!(t1["scores"][1]["data_type"], "boolean");
+    assert_eq!(t1["scores"][1]["value"], 1.0);
+    assert_eq!(t1["scores"][0]["source"], "langfuse");
+    assert_eq!(t1["scores"][0]["id"], "lf_sc1");
+    assert!(t1["scores"][0].get("comment").is_none());
+    let t3 = trace(&app, "lf_t3").await;
+    let on_span = t3["scores"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "helpfulness")
+        .unwrap();
+    assert_eq!(on_span["span_id"], "lf_g4");
+    assert_eq!(on_span["prompt"]["version"], 2);
+    let t8 = trace(&app, "lf_t8").await;
+    assert_eq!(t8["trace"]["status"], "error");
+    assert_eq!(
+        t8["spans"][0]["error"],
+        "TimeoutError: the provider did not answer"
+    );
+    // Seconds assumed: 0.9 s of latency, 0.2 s to the first token.
+    let e1 = &t8["spans"][0];
+    assert_eq!(
+        e1["end_time"].as_i64().unwrap() - e1["start_time"].as_i64().unwrap(),
+        900_000
+    );
+    assert_eq!(e1["attributes"]["langfuse.time_to_first_token_ms"], 200.0);
+    // A generation without a prompt and one older than the backfill are not imported.
+    for missing in ["lf_t6", "lf_t7"] {
+        let (s, _) = admin(&app, "GET", &format!("/api/v1/traces/{missing}"), None).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+    }
+    // Production evidence of the imported prompt version.
+    let (_, outs) = admin(
+        &app,
+        "GET",
+        "/api/v1/prompts/langfuse%2Fteam%2Fsupport%2Fanswer/outputs",
+        None,
+    )
+    .await;
+    let v2 = outs["versions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["version"] == 2)
+        .unwrap();
+    assert_eq!(v2["outputs"], 5);
+    assert_eq!(v2["scores"]["helpfulness"]["n"], 2);
+
+    // Payloads were never asked for; one throttled request was waited out.
+    let seen = mock.lock().unwrap().seen.clone();
+    let obs: Vec<&String> = seen
+        .iter()
+        .filter(|s| s.starts_with("observations"))
+        .collect();
+    assert!(!obs.is_empty());
+    assert!(
+        obs.iter()
+            .all(|s| s.contains("GENERATION") && !s.contains(",io") && s.contains("metrics")),
+        "{obs:?}"
+    );
+    assert!(seen.iter().any(|s| s.starts_with("scores v3")));
+
+    // Syncing again reads the last five minutes again and stores nothing twice.
+    let r = sync(&app, &id).await;
+    assert!(r["counts"]["spans"].is_null(), "{r}");
+    let t5 = trace(&app, "lf_t5").await;
+    assert_eq!(t5["spans"].as_array().unwrap().len(), 1);
+    let (_, c) = admin(&app, "GET", &format!("/api/v1/connectors/{id}"), None).await;
+    assert_eq!(c["status"]["totals"]["spans"], 7);
+    let t1 = trace(&app, "lf_t1").await;
+    assert_eq!(t1["scores"].as_array().unwrap().len(), 2);
+
+    // Removing the connector removes its import position too.
+    let (s, _) = admin(&app, "DELETE", &format!("/api/v1/connectors/{id}"), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(app
+        .state
+        .records
+        .get(&format!("connector-import/{id}"))
+        .await
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
+async fn imported_payloads_follow_the_engine_payload_policy() {
+    let mut m = project();
+    let now = vigily_core::now_micros();
+    m.observations = vec![generation(
+        "g1",
+        "t1",
+        Some(("support/answer", 2)),
+        now - HOUR,
+        json!("I'm sorry, but I can't help with that."),
+    )];
+    m.scores = vec![
+        lf_score(
+            "sc1",
+            "t1",
+            "topic",
+            json!("billing"),
+            "CATEGORICAL",
+            now - HOUR,
+        ),
+        lf_score(
+            "sc2",
+            "t1",
+            "feedback",
+            json!("the customer was upset"),
+            "CATEGORICAL",
+            now - HOUR,
+        ),
+    ];
+    let (url, mock) = langfuse(m).await;
+    let app = engine_with(Config {
+        network: NetworkConfig {
+            allow_private_networks: true,
+        },
+        tracing: vigily_core::traces::TracingConfig {
+            payloads: vigily_core::traces::PayloadMode::Metadata,
+            ..Default::default()
+        },
+        ..Config::default()
+    });
+    let id = add(
+        &app,
+        "team",
+        &url,
+        json!({"import": {"traces": true, "scores": true, "payloads": true}}),
+    )
+    .await;
+    sync_until_imported(&app, &id).await;
+    // Inputs and outputs were asked for, and the metadata policy kept none of them; the
+    // descriptors were computed from the output first.
+    let seen = mock.lock().unwrap().seen.clone();
+    assert!(seen
+        .iter()
+        .any(|s| s.starts_with("observations v2") && s.contains(",io")));
+    let t1 = trace(&app, "lf_t1").await;
+    let g1 = &t1["spans"][0];
+    assert!(g1["input"].is_null() && g1["output"].is_null(), "{g1}");
+    assert_eq!(g1["payloads"], "metadata");
+    assert_eq!(g1["descriptors"]["refusal"], 1);
+    assert_eq!(g1["descriptors"]["tool_mix"], "none");
+    assert_eq!(g1["attributes"]["langfuse.cost"], 0.0012);
+    assert!(g1["attributes"].get("langfuse.metadata.tenant").is_none());
+    // Categories pass in metadata mode only when they look like identifiers.
+    let scores = t1["scores"].as_array().unwrap();
+    let cat = |n: &str| scores.iter().find(|s| s["name"] == n).unwrap().clone();
+    assert_eq!(cat("topic")["category"], "billing");
+    assert!(cat("feedback").get("category").is_none());
+}
+
+#[tokio::test]
+async fn older_self_hosted_versions_are_read_through_their_endpoints() {
+    let mut m = project();
+    let now = vigily_core::now_micros();
+    traffic(&mut m, now);
+    m.legacy = true;
+    let (url, mock) = langfuse(m).await;
+    let app = engine();
+    let id = add(
+        &app,
+        "team",
+        &url,
+        json!({"import": {"traces": true, "scores": true}, "max_requests_per_minute": 1000}),
+    )
+    .await;
+    sync_until_imported(&app, &id).await;
+    let (_, c) = admin(&app, "GET", &format!("/api/v1/connectors/{id}"), None).await;
+    assert_eq!(c["status"]["totals"]["spans"], 7, "{c}");
+    assert_eq!(c["status"]["totals"]["scores"], 5);
+    let seen = mock.lock().unwrap().seen.clone();
+    assert!(seen.iter().any(|s| s.starts_with("observations v1")));
+    assert!(seen.iter().any(|s| s.starts_with("scores v2")));
+    let entries = log(&app, &id, "import").await;
+    assert!(entries.iter().any(|e| e["message"]
+        .as_str()
+        .unwrap()
+        .contains("no v2 observations")));
+}
+
+#[tokio::test]
+async fn import_settings_are_validated_and_patched_field_by_field() {
+    let (url, _) = langfuse(project()).await;
+    let app = engine();
+    let base = |extra: Value| {
+        let mut b = json!({"name": "team", "host": url, "public_key": PUBLIC_KEY,
+                           "secrets": {"secret_key": {"value": SECRET_KEY}}});
+        for (k, v) in extra.as_object().unwrap() {
+            b[k] = v.clone();
+        }
+        b
+    };
+    let (s, e) = admin(
+        &app,
+        "POST",
+        "/api/v1/connectors",
+        Some(base(json!({"import": {"scores": true}}))),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert!(
+        e["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("needs import.traces"),
+        "{e}"
+    );
+    let (s, _) = admin(
+        &app,
+        "POST",
+        "/api/v1/connectors",
+        Some(base(json!({"max_requests_per_minute": 0}))),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let id = add(&app, "team", &url, json!({})).await;
+    let (_, c) = admin(&app, "GET", &format!("/api/v1/connectors/{id}"), None).await;
+    assert_eq!(
+        c["settings"]["import"],
+        json!({"prompts": true, "traces": false, "scores": false, "payloads": false})
+    );
+    assert_eq!(c["settings"]["max_requests_per_minute"], 20);
+    let (s, c) = admin(
+        &app,
+        "PATCH",
+        &format!("/api/v1/connectors/{id}"),
+        Some(json!({"import": {"traces": true, "project": "support-bot"}})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{c}");
+    assert_eq!(
+        c["settings"]["import"],
+        json!({"prompts": true, "traces": true, "scores": false, "payloads": false,
+               "project": "support-bot"})
+    );
+    let (s, c) = admin(
+        &app,
+        "PATCH",
+        &format!("/api/v1/connectors/{id}"),
+        Some(json!({"import": {"scores": true, "project": ""}, "max_requests_per_minute": 100})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{c}");
+    assert_eq!(c["settings"]["import"]["scores"], true);
+    assert!(c["settings"]["import"].get("project").is_none());
+    assert_eq!(c["settings"]["max_requests_per_minute"], 100);
+    let (s, _) = admin(
+        &app,
+        "PATCH",
+        &format!("/api/v1/connectors/{id}"),
+        Some(json!({"import": {"traces": false}})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
 }
