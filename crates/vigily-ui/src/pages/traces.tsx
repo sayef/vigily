@@ -1,9 +1,10 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { Search } from "lucide-react";
+import { Search, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { DOCS_URL } from "@/components/layout";
 import { PageHeader, SectionHead, ToolSwitch } from "@/components/page";
+import { promptHref } from "@/components/prompts";
 import { ErrorState } from "@/components/states";
 import { Cost, PAYLOADS, TRACE_SNIPPET, Tokens, TraceStatus, kib } from "@/components/traces";
 import { Button } from "@/components/ui/button";
@@ -39,6 +40,7 @@ export function TracesPage() {
   const status = sp.get("status") === "ok" || sp.get("status") === "error" ? (sp.get("status") as "ok" | "error") : null;
   const range: Range = RANGES.some(([k]) => k === sp.get("range")) ? (sp.get("range") as Range) : "all";
   const q = sp.get("q") ?? "";
+  const prompt = sp.get("prompt");
   const page = Math.max(0, Number(sp.get("page")) || 0);
   const update = useCallback(
     (f: (p: URLSearchParams) => void, keepPage = false) =>
@@ -67,17 +69,17 @@ export function TracesPage() {
   useEffect(() => setText(q), [q]);
 
   const traces = useQuery({
-    queryKey: ["traces", run, model, status, range, q, page],
+    queryKey: ["traces", run, model, status, range, q, prompt, page],
     queryFn: ({ signal }) => {
       const back = RANGES.find(([k]) => k === range)?.[2] ?? null;
-      return traceApi.list({ run, model, status, q, since: back === null ? null : Date.now() * 1000 - back, limit: PAGE, offset: page * PAGE }, signal);
+      return traceApi.list({ run, model, status, q, prompt, since: back === null ? null : Date.now() * 1000 - back, limit: PAGE, offset: page * PAGE }, signal);
     },
     placeholderData: keepPreviousData,
     refetchInterval: 30_000,
   });
   const d = traces.data;
   const rows = useMemo(() => d?.rows ?? [], [d]);
-  const filtered = !!(run || model || status || q || range !== "all");
+  const filtered = !!(run || model || status || q || prompt || range !== "all");
 
   // Keyboard: / search, j and k move, Enter opens.
   const search = useRef<HTMLInputElement>(null);
@@ -171,6 +173,17 @@ export function TracesPage() {
           <option value="ok">OK</option>
           <option value="error">Error</option>
         </select>
+        {prompt && (
+          <span className="inline-flex h-9 max-w-full items-center gap-1 border border-input bg-card pl-2.5 text-sm max-sm:basis-full">
+            <span className="text-faint">Prompt</span>
+            <Link to={promptHref(prompt.replace(/@\d+$/, ""))} className="min-w-0 truncate font-mono text-[13px] underline-offset-4 hover:underline" translate="no">
+              {prompt}
+            </Link>
+            <button type="button" onClick={() => set("prompt", null)} aria-label="Remove the prompt filter" className="ml-auto inline-flex size-9 shrink-0 items-center justify-center text-muted-foreground hover:bg-hover hover:text-foreground pointer-coarse:size-11">
+              <X className="size-4" />
+            </button>
+          </span>
+        )}
         {filtered && (
           <Button variant="ghost" onClick={() => (setText(""), setSp(new URLSearchParams(), { replace: true }))}>
             Clear filters

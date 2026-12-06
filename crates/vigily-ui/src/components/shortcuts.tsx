@@ -13,10 +13,19 @@ const GROUPS: { title: string; keys: [string[], string][] }[] = [
       [["g", "t"], "Go to traces"],
       [["g", "d"], "Go to datasets"],
       [["g", "f"], "Go to drift"],
+      [["g", "p"], "Go to prompts"],
       [["g", "s"], "Go to schedules"],
       [["g", "a"], "Go to alerts"],
       [["g", ","], "Go to settings"],
       [["?"], "Show these shortcuts"],
+    ],
+  },
+  {
+    title: "Prompts",
+    keys: [
+      [["/"], "Find a prompt"],
+      [["c"], "Compare the two selected versions"],
+      [["Esc"], "Clear the selected versions"],
     ],
   },
   {

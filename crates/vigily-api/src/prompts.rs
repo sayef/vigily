@@ -416,6 +416,22 @@ pub struct NewPromptVersion {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Prompts {
     pub prompts: Vec<Prompt>,
+    /// What links to each listed prompt, by name; prompts without links are left out.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub links: BTreeMap<String, LinkCounts>,
+}
+
+/// How many runs, prompt suites and traces link to any version of a prompt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkCounts {
+    /// Eval runs that evaluated a version.
+    pub eval_runs: u32,
+    /// Other runs linked to a version.
+    pub runs: u32,
+    /// Prompt suites: experiment, dataset and prompt name.
+    pub suites: u32,
+    /// Traces with a span that used a version.
+    pub traces: u32,
 }
 
 /// `GET prompts` parameters.

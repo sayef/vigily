@@ -168,6 +168,34 @@ All notable changes to vigily are documented here. The format follows
 - Imported prompt versions answer `resolved` and `upstream_deleted`, and prompt heads
   `upstream_deleted`; version deletions at the source are written to the audit trail as
   `prompt.upstream_deleted`.
+- The web app's **Prompts** page, under Evaluate, with a red count of prompts whose last verdict is
+  a major change or a regression. The list has a folder tree (a folder menu on phones), the source
+  with a Langfuse badge for imported prompts, the latest version, labels, the last verdict and what
+  links to each prompt, with search and filters for folder, source, verdict and tag kept in the URL.
+- A prompt's page lists its versions with their label moves, static level and behavioural verdict;
+  selecting two (`c` compares them) opens the diff. The Template tab shows chat messages,
+  placeholders and `{{variables}}` with the model and parameters, and the resolved text of imported
+  versions that store it; the Evaluations and traces tab lists prompt suites, linked runs and trace
+  counts per version. Imported prompts are marked read-only and link to their connector.
+- The diff page (`/prompts/{name}/diff?from=&to=`, where prompt change alerts link) sets two
+  versions side by side, one block per message, with removed words struck through and added words
+  underlined; phones get a unified diff. Beside it are the verdict's explanation and each check's
+  level and findings, the model and parameter keys that differ, and per prompt suite every score's
+  Δ, n, test, p, corrected p, rank-biserial r, minimum detectable effect, flipped items, the
+  `insufficient` reason and the segments that changed.
+- Settings → Connectors lists, adds and edits Langfuse connectors: secrets are write-only and shown
+  as set or not set, the status shows the last sync, its counts and the next one, "Sync now" runs a
+  sync, the log filters to conflicts, and the webhook URL can be copied with the steps to set it up
+  in Langfuse.
+- Settings → Prompts edits the grading thresholds, watched labels, alert level, behaviour alerts,
+  baselines and per-prompt values (with each prompt's edit history as a guide to its thresholds).
+  A save over a newer version is refused and offers to keep the changes or discard them.
+- `prompt_drift` alerts name the prompt, the versions, the level and verdict, and link to the diff;
+  `connector_failed` alerts link to the connectors. The command palette lists prompts and the new
+  settings pages, and copies the `vigily prompts push` command.
+- `GET /api/v1/prompts` answers `links`: per listed prompt, how many eval runs, other runs, prompt
+  suites and traces link to it. `GET /api/v1/traces` takes `prompt` (`support/answer` or
+  `support/answer@8`), and the Traces page shows it as a filter.
 
 ### Deprecated
 

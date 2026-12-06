@@ -1,13 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
 import { Command } from "cmdk";
-import { Activity, Bell, CalendarClock, ChartLine, Database, FlaskConical, GitCompare, Keyboard, ListTree, Moon, Send, Rows3, Settings, Sun, X } from "lucide-react";
+import { Activity, Bell, CalendarClock, ChartLine, Database, FileText, FlaskConical, GitCompare, Keyboard, ListTree, Moon, Plug, Send, Rows3, Settings, SlidersHorizontal, Sun, Terminal, X } from "lucide-react";
 import { useNavigate } from "react-router";
+import { toast } from "sonner";
+import { LevelTag, promptHref } from "@/components/prompts";
 import { StatusBadge } from "@/components/status";
 import { useTheme } from "@/components/theme";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { api, isSystem, traceApi } from "@/lib/api";
 import { ago, metricLabel } from "@/lib/format";
-import { useMeta } from "@/lib/queries";
+import { useMeta, usePrompts } from "@/lib/queries";
 import { useSelection } from "@/lib/selection";
 
 const item =
@@ -19,6 +21,7 @@ export function CommandPalette({ open, onOpenChange, onShortcuts }: { open: bool
   const { theme, toggle } = useTheme();
   const selection = useSelection();
   const meta = useMeta();
+  const prompts = usePrompts();
   const runs = useQuery({ queryKey: ["runs", "", null, false, false], queryFn: ({ signal }) => api.runs({ q: "" }, signal), enabled: open });
   const traces = useQuery({ queryKey: ["traces", "palette"], queryFn: ({ signal }) => traceApi.list({ limit: 20 }, signal), enabled: open && !!meta.data?.traces });
   const go = (to: string) => {
@@ -62,6 +65,9 @@ export function CommandPalette({ open, onOpenChange, onShortcuts }: { open: bool
               <Command.Item className={item} onSelect={() => go("/drift")}>
                 <Activity /> Drift
               </Command.Item>
+              <Command.Item className={item} onSelect={() => go("/prompts")}>
+                <FileText /> Prompts
+              </Command.Item>
               <Command.Item className={item} onSelect={() => go("/schedules")}>
                 <CalendarClock /> Schedules
               </Command.Item>
@@ -73,6 +79,12 @@ export function CommandPalette({ open, onOpenChange, onShortcuts }: { open: bool
               </Command.Item>
               <Command.Item className={item} onSelect={() => go("/settings/notifications")}>
                 <Send /> Notifications
+              </Command.Item>
+              <Command.Item className={item} onSelect={() => go("/settings/connectors")}>
+                <Plug /> Connectors
+              </Command.Item>
+              <Command.Item className={item} onSelect={() => go("/settings/prompts")}>
+                <SlidersHorizontal /> Prompt settings
               </Command.Item>
             </Command.Group>
             <Command.Group heading="Actions" className={group}>
@@ -91,6 +103,20 @@ export function CommandPalette({ open, onOpenChange, onShortcuts }: { open: bool
               </Command.Item>
               <Command.Item className={item} onSelect={() => run(onShortcuts)}>
                 <Keyboard /> Keyboard shortcuts
+              </Command.Item>
+              <Command.Item
+                className={item}
+                value="push prompt copy the command"
+                onSelect={() =>
+                  run(() =>
+                    navigator.clipboard
+                      .writeText("vigily prompts push NAME --file prompt.toml --label staging -m \"What changed\"")
+                      .then(() => toast.success("Command copied: vigily prompts push"))
+                      .catch(() => toast.error("Could not copy the command.")),
+                  )
+                }
+              >
+                <Terminal /> Push a prompt… (copies the command)
               </Command.Item>
             </Command.Group>
             {!!meta.data?.experiments.length && (
@@ -121,6 +147,18 @@ export function CommandPalette({ open, onOpenChange, onShortcuts }: { open: bool
                       </Command.Item>
                     );
                   })}
+              </Command.Group>
+            )}
+            {!!prompts.data?.prompts.length && (
+              <Command.Group heading="Prompts" className={group}>
+                {prompts.data.prompts.map((p) => (
+                  <Command.Item key={p.name} value={`prompt ${p.name}`} className={item} onSelect={() => go(promptHref(p.name))}>
+                    <FileText />
+                    <span className="flex-1 truncate font-mono text-[13px]">{p.name}</span>
+                    {p.drift && <LevelTag level={p.drift.level} className="text-xs" />}
+                    <span className="shrink-0 text-sm text-muted-foreground nums">v{p.latest_version}</span>
+                  </Command.Item>
+                ))}
               </Command.Group>
             )}
             {!!runs.data?.rows.length && (

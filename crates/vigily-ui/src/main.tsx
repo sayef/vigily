@@ -17,7 +17,12 @@ import { DriftPage, SuitePage } from "@/pages/drift";
 import { ExperimentsPage } from "@/pages/experiments";
 import { SchedulePage, SchedulesPage } from "@/pages/schedules";
 import { ExplorerPage } from "@/pages/explorer";
+import { ConnectorPage, ConnectorsPage } from "@/pages/connectors";
 import { NotificationsPage } from "@/pages/notifications";
+import { PromptPage } from "@/pages/prompt";
+import { PromptDiffPage } from "@/pages/prompt-diff";
+import { PromptSettingsPage } from "@/pages/prompt-settings";
+import { PromptsPage } from "@/pages/prompts";
 import { RunPage } from "@/pages/run";
 import { RunsPage } from "@/pages/runs";
 import { SettingsPage } from "@/pages/settings";
@@ -76,11 +81,18 @@ createRoot(document.getElementById("root")!).render(
                     <Route path="schedules/:name" element={<SchedulePage />} />
                     <Route path="drift" element={<DriftPage />} />
                     <Route path="drift/:key" element={<SuitePage />} />
+                    <Route path="prompts" element={<PromptsPage />} />
+                    <Route path="prompts/:name" element={<PromptPage />} />
+                    <Route path="prompts/:name/diff" element={<PromptDiffPage />} />
                     <Route path="alerts" element={<AlertsPage />} />
                     <Route path="settings" element={<SettingsPage />} />
                     <Route path="settings/notifications" element={<NotificationsPage />} />
                     <Route path="settings/notifications/channels/new" element={<ChannelPage />} />
                     <Route path="settings/notifications/channels/:id" element={<ChannelPage />} />
+                    <Route path="settings/connectors" element={<ConnectorsPage />} />
+                    <Route path="settings/connectors/new" element={<ConnectorPage />} />
+                    <Route path="settings/connectors/:id" element={<ConnectorPage />} />
+                    <Route path="settings/prompts" element={<PromptSettingsPage />} />
                     <Route path="*" element={<NotFound />} />
                   </Route>
                 </Routes>

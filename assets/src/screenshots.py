@@ -34,6 +34,8 @@ USED = [
     "drift-desktop-dark.png",
     "schedule-desktop-light.png",
     "alerts-desktop-dark.png",
+    "prompts-desktop-dark.png",
+    "prompt-diff-desktop-light.png",
 ]
 
 

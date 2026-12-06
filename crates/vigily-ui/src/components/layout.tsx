@@ -10,9 +10,10 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
 import { Tooltip } from "@/components/ui/tooltip";
 import { evalApi } from "@/lib/api";
+import { needsLook } from "@/components/prompts";
 import { CrumbsProvider, useCrumbTrail } from "@/lib/crumbs";
 import { integer } from "@/lib/format";
-import { useMeta } from "@/lib/queries";
+import { useMeta, usePrompts } from "@/lib/queries";
 import { cn, modKey, typing } from "@/lib/utils";
 
 export const DOCS_URL = "https://github.com/sayef/vigily/tree/main/docs";
@@ -24,6 +25,7 @@ export const NAV = [
   { to: "/traces", label: "Traces", key: "t", group: "Track" },
   { to: "/datasets", label: "Datasets", key: "d", group: "Evaluate" },
   { to: "/drift", label: "Drift", key: "f", group: "Evaluate" },
+  { to: "/prompts", label: "Prompts", key: "p", group: "Evaluate" },
   { to: "/schedules", label: "Schedules", key: "s", group: "Evaluate" },
   { to: "/alerts", label: "Alerts", key: "a", group: "Evaluate" },
   { to: "/settings", label: "Settings", key: ",", group: "Workspace" },
@@ -35,16 +37,24 @@ const GROUPS = ["Track", "Evaluate", "Workspace"] as const;
 function useCounts(): Record<string, { n: number; bad?: boolean; label: string } | undefined> {
   const meta = useMeta();
   const suites = useQuery({ queryKey: ["suites"], queryFn: ({ signal }) => evalApi.suites(signal), refetchInterval: 60_000 });
+  const prompts = usePrompts();
   const m = meta.data;
   if (!m) return {};
   const drifting = (suites.data ?? []).filter((s) => s.behaviour.some((b) => b.drifted) || s.data === "drift").length;
   const experiments = m.experiments.filter((e) => e.name).length;
+  const promptList = prompts.data?.prompts;
+  const look = promptList?.filter((p) => needsLook(p.drift)).length ?? 0;
   return {
     "/": { n: m.runs, label: `${integer(m.runs)} runs` },
     "/experiments": { n: experiments, label: `${experiments} experiments` },
     "/traces": m.traces !== undefined ? { n: m.traces, label: `${integer(m.traces)} traces` } : undefined,
     "/datasets": { n: m.datasets, label: `${m.datasets} datasets` },
     "/drift": suites.data ? { n: drifting, bad: drifting > 0, label: `${drifting} drifting` } : undefined,
+    "/prompts": promptList
+      ? look > 0
+        ? { n: look, bad: true, label: `${look} ${look === 1 ? "prompt has" : "prompts have"} a major change or a regression` }
+        : { n: promptList.length, label: `${promptList.length} prompts` }
+      : undefined,
     "/schedules": { n: m.schedules, label: `${m.schedules} schedules` },
     "/alerts": { n: m.open_alerts, bad: m.open_alerts > 0, label: `${m.open_alerts} open` },
   };

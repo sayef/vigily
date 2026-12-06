@@ -121,7 +121,7 @@ sent twice replaces points instead of adding them. A write to a deleted run is a
 |---|---|---|
 | `POST /api/v1/traces/ingest` | ingest | spans in vigily's JSON form → `{stored}` |
 | `POST /v1/traces` | ingest | OpenTelemetry OTLP/HTTP (JSON), at the root where exporters expect it |
-| `GET /api/v1/traces?run=&model=&status=&since=&until=&q=` | read | trace summaries |
+| `GET /api/v1/traces?run=&model=&status=&since=&until=&q=&prompt=` | read | trace summaries; `prompt` is a prompt name (`support/answer`) or one version (`support/answer@8`) |
 | `GET /api/v1/traces/{id}` | read | one trace with its spans |
 | `GET /api/v1/tracing/policy?project=` | read | the payload policy a client applies before sending |
 | `DELETE /api/v1/traces/{id}` | admin | deletes one trace |
@@ -135,7 +135,7 @@ newest version and cannot be set. The `vigily prompts` commands use these routes
 
 | Method and path | Scope | Answer |
 |---|---|---|
-| `GET /api/v1/prompts?folder=&tag=&source=&q=` | read | `{prompts}`: each `{name, kind, latest_version, labels, tags, source, connector?, created_at, updated_at, drift?}`, by name |
+| `GET /api/v1/prompts?folder=&tag=&source=&q=` | read | `{prompts, links}`: each prompt `{name, kind, latest_version, labels, tags, source, connector?, created_at, updated_at, drift?}`, by name; `links` maps a listed name to `{eval_runs, runs, suites, traces}` over its versions (names without links are left out) |
 | `POST /api/v1/prompts` | ingest | `{name, template, kind?, model?, params?, config?, commit_message?, labels?, tags?}` → 201 with the new version, or 200 with the newest version when the content is the same (`created: false`) |
 | `GET /api/v1/prompts/{name}?version=&label=` | read | one version; neither parameter means `production` when it is set, else the newest version |
 | `GET /api/v1/prompts/{name}/versions` | read | `{prompt, versions}`: the head and each version's `{version, labels, model?, commit_message?, author?, created_at, content_hash, changes?, drift?}`, newest first |
