@@ -29,6 +29,9 @@ All notable changes to vigily are documented here. The format follows
   `not_started`, per schedule and with a `note`. The first version still starts nothing, since
   there is no earlier version to compare, and now says so instead of looking like a skip.
   `vigily prompts push` prints the state and `vigily prompts history` adds a LINKED column.
+- `vigily connectors add` runs the first sync at once and prints its counts (exit 1 when it
+  fails), unless `--disabled` is given.
+- `--interval` of `vigily connectors add` and `edit` also takes days (`1d`).
 
 ### Added
 

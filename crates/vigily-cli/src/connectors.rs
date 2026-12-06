@@ -37,7 +37,8 @@ pub enum ConnectorsAction {
         public_key: String,
         #[command(flatten)]
         settings: SettingsArgs,
-        /// Add it switched off: it neither polls nor accepts webhooks.
+        /// Add it switched off: it neither polls nor accepts webhooks. Without it, the first sync
+        /// runs at once.
         #[arg(long)]
         disabled: bool,
         /// Also ask for a webhook secret (the signing secret of a Langfuse prompt webhook).
@@ -114,7 +115,7 @@ pub struct SettingsArgs {
     /// https://us.cloud.langfuse.com, or a self-hosted URL.
     #[arg(long)]
     pub host: Option<String>,
-    /// Seconds between two syncs (60 to 86400; 300 by default), or 90s, 5m, 1h.
+    /// Seconds between two syncs (60 to 86400; 300 by default), or 90s, 5m, 1h, 1d.
     #[arg(long)]
     pub interval: Option<String>,
     /// Also store resolved templates (prompt references inlined): true or false.
@@ -139,20 +140,23 @@ pub struct SecretArgs {
     pub env: Vec<String>,
 }
 
-/// `90`, `90s`, `5m`, `1h` as seconds.
+/// `90`, `90s`, `5m`, `1h`, `1d` as seconds. The engine checks the range.
 fn seconds(s: &str) -> Result<u64> {
     let s = s.trim();
     let i = s.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(s.len());
     let n: u64 = s[..i]
         .trim()
         .parse()
-        .map_err(|_| anyhow::anyhow!("{s:?} is not an interval such as 300, 90s, 5m or 1h"))?;
-    Ok(match &s[i..] {
-        "" | "s" => n,
-        "m" => n * 60,
-        "h" => n * 3600,
-        _ => bail!("{s:?}: use s, m or h"),
-    })
+        .map_err(|_| anyhow::anyhow!("{s:?} is not an interval such as 300, 90s, 5m, 1h or 1d"))?;
+    let unit = match &s[i..] {
+        "" | "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86_400,
+        _ => bail!("{s:?}: use s, m, h or d"),
+    };
+    n.checked_mul(unit)
+        .ok_or_else(|| anyhow::anyhow!("{s:?} is too long"))
 }
 
 /// The secrets to send: environment references, then values read in the field order
@@ -389,8 +393,29 @@ pub async fn connectors(
                 settings.host.as_deref().unwrap_or(DEFAULT_LANGFUSE_HOST)
             )?;
             writeln!(out, "Its prompts are imported as {}/<name>.", x.folder)?;
-            writeln!(out, "Sync it now: vigily connectors sync {}", x.name)?;
-            Ok(ExitCode::SUCCESS)
+            if *disabled {
+                writeln!(
+                    out,
+                    "It is disabled: it neither polls nor accepts webhooks until \
+                     `vigily connectors edit {} --enable`.",
+                    x.name
+                )?;
+                return Ok(ExitCode::SUCCESS);
+            }
+            // The first sync runs now rather than at the next poll, so a wrong key or host shows
+            // up here.
+            let r = c.sync_connector(&x.id).await.map_err(|e| explain(e, c))?;
+            writeln!(out, "First sync: {}", report_text(&r))?;
+            if r.ok {
+                return Ok(ExitCode::SUCCESS);
+            }
+            writeln!(
+                out,
+                "The connector is added; fix it with `vigily connectors edit {}` and sync it \
+                 again with `vigily connectors sync {}`.",
+                x.name, x.name
+            )?;
+            Ok(ExitCode::FAILURE)
         }
         ConnectorsAction::Edit {
             connector,
@@ -537,5 +562,23 @@ pub async fn connectors(
             }
             Ok(ExitCode::SUCCESS)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn intervals_take_seconds_minutes_hours_and_days() {
+        for (text, secs) in [
+            ("300", 300),
+            ("90s", 90),
+            ("5m", 300),
+            ("1h", 3600),
+            ("1d", 86_400),
+        ] {
+            assert_eq!(super::seconds(text).unwrap(), secs, "{text}");
+        }
+        assert!(super::seconds("1w").is_err());
+        assert!(super::seconds(&format!("{}d", u64::MAX)).is_err());
     }
 }

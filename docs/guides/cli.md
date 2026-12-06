@@ -313,7 +313,7 @@ which calls the provider.
 
 ```bash
 vigily connectors add team --public-key pk-lf-... [--host https://cloud.langfuse.com] \
-    [--interval 5m] [--resolve true] [--prompt 'support/*'] [--webhook-secret] [--stdin]
+    [--interval 5m] [--resolve true] [--prompt 'support/*'] [--webhook-secret] [--stdin] [--disabled]
 vigily connectors list
 vigily connectors show team
 vigily connectors sync team
@@ -327,7 +327,10 @@ Connectors import prompts from a Langfuse project ([Connectors](http-api.md#conn
 the sync). `add` asks for the project's secret key without echo, and for a webhook secret with
 `--webhook-secret`; `--stdin` reads them from standard input instead, one line each, and
 `--env secret_key=LANGFUSE_SECRET_KEY` lets the engine read the key from its own environment.
-There is no flag that takes a secret value. Imported prompts are named `langfuse/team/<name>` and
+There is no flag that takes a secret value. `add` then runs the first sync and prints its counts,
+so a wrong key or host shows at once; it exits 1 when that sync fails, with the connector added.
+`--disabled` adds it switched off, without a sync. `--interval` takes seconds or `90s`, `5m`,
+`1h`, `1d` (60 seconds to one day). Imported prompts are named `langfuse/team/<name>` and
 are read-only. `sync` runs a sync now and prints its counts; it exits 1 when the sync fails.
 `show` prints the settings, each secret's state (never its value), the webhook path to give
 Langfuse, and the sync status. `status` prints the status and the newest log entries of one
