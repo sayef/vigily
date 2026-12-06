@@ -259,6 +259,11 @@ All notable changes to vigily are documented here. The format follows
   also covers connector hosts. The old name still works; the engine logs a warning when it reads
   it.
 
+### Fixed
+
+- `vigily.configure(url=...)` now moves later spans to the new engine too. Tracing kept the
+  engine it had found first; spans already queued still go to the engine they were meant for.
+
 ## [0.1.0-beta.2](https://github.com/sayef/vigily/releases/tag/v0.1.0-beta.2) - 2026-11-20
 
 ### Added
