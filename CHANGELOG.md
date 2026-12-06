@@ -168,6 +168,22 @@ All notable changes to vigily are documented here. The format follows
 - Imported prompt versions answer `resolved` and `upstream_deleted`, and prompt heads
   `upstream_deleted`; version deletions at the source are written to the audit trail as
   `prompt.upstream_deleted`.
+- A semantic prompt check, off until configured. With an embeddings provider in the prompt
+  settings (`embeddings: {provider: "openai-compatible", url, model}`, any endpoint that speaks
+  the OpenAI embeddings API, hosted or local), prompt verdicts add a `semantic` check: each version
+  is split into messages and paragraphs (long ones into pieces under 200 words), changed chunks are
+  embedded and aligned by cosine similarity, and the check reports the largest and the
+  word-weighted mean distance with a level that counts toward the verdict's. Thresholds come from a
+  per-model calibration on a built-in set of paraphrase and different-instruction pairs, or from
+  the settings; without either, distances come without a level. Vectors are cached by text and
+  model (`[prompts] embedding_cache`, 20 000 by default). A prompt opts out with
+  `prompts.<name>.semantic = false`. The key is the stored secret `embeddings.api_key`; the
+  provider's host passes the `[network]` internal-address check in server mode. A failing provider
+  never fails a push.
+- `GET /api/v1/prompts/settings/embeddings` (the provider, its key's state, the calibration and
+  the cache) and `POST /api/v1/prompts/settings/embeddings/calibrate` (`admin`), with client
+  methods, and `vigily prompts embeddings [--calibrate]`. `vigily prompts diff` shows the semantic
+  row.
 
 ### Deprecated
 
