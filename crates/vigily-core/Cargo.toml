@@ -36,6 +36,9 @@ blake3 = "1"
 unicode-normalization = "0.1"
 # Line diffs between prompt versions (Myers), and later the side-by-side diff and text checks.
 similar = { version = "3", default-features = false, features = ["text", "inline"] }
+# Embedding vectors in the cache of the semantic check, as base64 of little-endian f32 (already in
+# the tree through reqwest and kv0's dependencies).
+base64 = "0.22"
 tokio.workspace = true
 tracing.workspace = true
 

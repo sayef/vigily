@@ -30,6 +30,7 @@ pub mod channels;
 pub mod config;
 pub mod connectors;
 pub mod delivery;
+pub mod embeddings;
 pub mod engine;
 pub mod evals_api;
 pub mod langfuse;
@@ -123,6 +124,8 @@ pub struct AppState {
     pub(crate) connector_syncs: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Retries and timeouts of connector syncs.
     pub connector_options: connectors::ConnectorOptions,
+    /// Retries, timeouts and batch size of the embeddings provider.
+    pub embedding_options: embeddings::EmbeddingOptions,
     /// The engine's address once it listens (`http://127.0.0.1:7600`), for scheduled commands.
     pub url: parking_lot::RwLock<Option<String>>,
     /// Wakes the background catalog refresh early (after a write).
@@ -153,6 +156,8 @@ pub struct EngineOptions {
     pub public_url: Option<String>,
     /// Retries and timeouts of connector syncs, and how often due connectors are looked for.
     pub connectors: connectors::ConnectorOptions,
+    /// Retries, timeouts and batch size of the embeddings provider.
+    pub embeddings: embeddings::EmbeddingOptions,
 }
 
 impl AppState {
@@ -202,6 +207,7 @@ impl AppState {
             prompts_lock: tokio::sync::Mutex::new(()),
             connector_syncs: Mutex::new(HashMap::new()),
             connector_options: opts.connectors,
+            embedding_options: opts.embeddings,
             public_url: opts.public_url.map(|u| u.trim_end_matches('/').to_string()),
             url: parking_lot::RwLock::new(None),
             refresh_now: tokio::sync::Notify::new(),
@@ -401,6 +407,7 @@ fn v1_only(state: &Arc<AppState>) -> Scoped {
         .merge(rules::routes())
         .merge(audit::routes())
         .merge(prompts_api::routes())
+        .merge(embeddings::routes())
         .merge(connectors::routes())
 }
 

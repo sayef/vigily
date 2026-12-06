@@ -21,8 +21,13 @@
 //! webhook = "https://hooks.example.com/vigily"  # deprecated: add a webhook channel instead
 //!
 //! [network]
-//! allow_private_networks = false      # server mode: webhooks and connectors to internal
-//!                                     # addresses ([notifications] is the old name)
+//! allow_private_networks = false      # server mode: webhooks, connectors and the embeddings
+//!                                     # provider at internal addresses ([notifications] is the
+//!                                     # old name)
+//!
+//! [prompts]
+//! embedding_cache = 20000             # vectors the semantic check keeps; least recently used
+//!                                     # go first
 //!
 //! [drift]
 //! alpha = 0.01                        # each score's own p-value must be below this
@@ -65,6 +70,8 @@ pub struct Config {
     pub notifications: NotificationsConfig,
     #[serde(default)]
     pub network: NetworkConfig,
+    #[serde(default)]
+    pub prompts: PromptsConfig,
     #[serde(default)]
     pub tracing: vigily_core::traces::TracingConfig,
     /// The directory relative paths are resolved against: the file's directory.
@@ -162,11 +169,33 @@ pub struct NotificationsConfig {
 #[serde(deny_unknown_fields)]
 pub struct NetworkConfig {
     /// Let a server-mode engine connect to loopback, private, link-local and unique-local
-    /// addresses: webhooks of notification channels (Slack, Teams, Discord, generic) and the
-    /// hosts of connectors (a self-hosted Langfuse). Off by default: channels and connectors made
-    /// over the API could otherwise reach the engine's own network.
+    /// addresses: webhooks of notification channels (Slack, Teams, Discord, generic), the hosts
+    /// of connectors (a self-hosted Langfuse) and the embeddings provider (a local embeddings
+    /// server). Off by default: channels, connectors and providers set over the API could
+    /// otherwise reach the engine's own network.
     #[serde(default)]
     pub allow_private_networks: bool,
+}
+
+/// `[prompts]`: what the prompt registry keeps.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PromptsConfig {
+    /// The most embedding vectors the semantic check caches, every model together.
+    #[serde(default = "embedding_cache")]
+    pub embedding_cache: usize,
+}
+
+fn embedding_cache() -> usize {
+    vigily_core::semantic::DEFAULT_CACHE
+}
+
+impl Default for PromptsConfig {
+    fn default() -> Self {
+        Self {
+            embedding_cache: embedding_cache(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -279,6 +308,11 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        if !(100..=10_000_000).contains(&self.prompts.embedding_cache) {
+            return Err(
+                "[prompts] embedding_cache must be between 100 and 10000000 vectors".into(),
+            );
+        }
         let mut names = std::collections::HashSet::new();
         for s in &self.schedule {
             let ok = !s.name.is_empty()
