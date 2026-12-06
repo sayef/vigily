@@ -1,5 +1,63 @@
 # What's new
 
+## 0.1.0-beta.3: prompts and prompt drift
+
+vigily now keeps prompts next to the evaluations that measure them. A prompt registry holds
+immutable versions and labels such as `production`, pushed from Python (`vigily.prompts.push`) or
+the command line (`vigily prompts push`), and runs, evaluations and traces record the version they
+used. Each new version, and each move of a watched label, gets a verdict:
+
+- **how much changed**: structure (variables, messages, output format, tools), text (the share of
+  words that changed), parameters (model, temperature, `max_tokens`) and, once you configure an
+  embeddings provider, meaning;
+- **whether it got worse**: the evaluations of both versions, compared item by item with the tests
+  of behaviour drift, per segment such as language; and the production traces of both versions
+  around a label move, their scores and output descriptors (length, refusals, JSON validity, tool
+  calls).
+
+`vigily prompts diff` prints a verdict and exits non-zero on a moderate or major change, so CI can
+gate on it, and changes that matter send a `prompt_drift` alert. A schedule can name the prompt it
+evaluates and then runs once for every new version. Prompts kept in Langfuse are imported read-only
+by a connector, with an optional import of their generations and scores. The web app has a
+**Prompts** page, a side-by-side diff, and Settings → Connectors and → Prompts. See
+[Prompts](prompts.md) and [Connecting Langfuse](langfuse.md).
+
+Drift alerts are also fewer and better founded. A run's scores are judged together, corrected by
+Benjamini–Hochberg; pass/fail scores use McNemar's test; a run whose comparison could not have
+found a drop of the minimum effect is `insufficient` instead of stable; evaluators can declare a
+score's direction, minimum effect and whether it is a gate; routing rules can wait for drift to
+persist (`consecutive`); and a CUSUM finds slow drift that no single run shows. See
+[Drift methods](drift.md).
+
+What to do when upgrading:
+
+- **Repositories open unchanged.** Repositories written by 0.1.0-beta.2 need no migration; prompts,
+  connectors and verdicts are new records next to the existing ones.
+- **Upgrade the `vigily` command with the engine.** This release adds the alert kinds
+  `prompt_drift` and `connector_failed`. The `vigily` command of 0.1.0-beta.2 fails to read routing
+  rules that name one of them (`vigily rules list` and `show`), and its typed Rust client fails to
+  read an alert list that holds one. From this release on, clients read
+  alert kinds they do not know as `unknown`, so later kinds will not break them; `vigily rules
+  set` still refuses kinds it does not know. The Python SDK reads alerts as plain JSON and is not
+  affected.
+- **`[notifications] allow_private_networks` is now `[network] allow_private_networks`**, since it
+  also covers connector hosts and the embeddings provider. The old name still works, and the engine
+  logs a warning when it reads it; move the setting when convenient.
+- **New fields in API answers are optional.** Drift verdicts, suites, features and alerts gain
+  fields such as `p_adjusted`, `effect_size`, `mde`, `insufficient`, `trend` and `prompt`; every
+  one may be absent, so a client written against 0.1.0-beta.2 keeps reading the answers it reads
+  today. `GET /api/v1/info` lists the new capabilities `prompts` and `connectors`, and the error
+  codes `prompt_imported` and `bad_signature` are new.
+- **Expect fewer drift alerts.** With several scores per run, a chance result on one of them no
+  longer raises an alert; `[drift] q` (0.10) sets the false discovery rate. Pass/fail scores move
+  from the signed-rank test to McNemar's test, so their p-values change. Built-in evaluators now
+  declare that higher is better; declare it for your own with `higher_is_better`.
+- **Schedules keep five-field cron.** The cron library moved to croner 5, which accepts seconds and
+  years by default; vigily keeps the five-field syntax it documents (minute, hour, day, month,
+  weekday), and refuses a seconds or a year field as before. Nothing to change in `vigily.toml`.
+- **The semantic prompt check is off.** No prompt text leaves the engine until an `admin` token
+  names an embeddings provider in the prompt settings.
+
 ## 0.1.0-beta.2: alert notifications
 
 Alerts now reach people where they work. Each engine keeps several named notification channels:
