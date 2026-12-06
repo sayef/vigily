@@ -1,0 +1,37 @@
+{
+  "name": "examples/support-answer",
+  "from": 1,
+  "to": 2,
+  "pair": "previous",
+  "level": "major",
+  "checks": [
+    {
+      "check": "structural",
+      "level": "major",
+      "findings": [
+        {
+          "what": "kind_changed",
+          "level": "major",
+          "detail": "text → chat"
+        }
+      ]
+    },
+    {
+      "check": "text",
+      "level": "unchanged",
+      "token_distance": 0.0,
+      "changed_lines": 0
+    },
+    {
+      "check": "parameters",
+      "level": "unchanged",
+      "findings": []
+    }
+  ],
+  "summary": "examples/support-answer v1 → v2 (previous version): major change; the prompt changed kind (text → chat); not evaluated yet.",
+  "explanation": [
+    "The prompt changed kind (text → chat); every caller must change too."
+  ],
+  "computed_at": 0,
+  "config_digest": "aafdeb9e4de4c43b"
+}

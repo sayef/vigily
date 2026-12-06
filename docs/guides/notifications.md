@@ -68,6 +68,16 @@ Messages are Adaptive Cards with the facts and an "Open in vigily" action.
 
 Messages are embeds, red for critical alerts and amber for warnings.
 
+### Prompt drift alerts
+
+A `prompt_drift` alert ([Prompt drift](http-api.md#prompt-drift)) reports a new prompt version, or a
+watched label's move, that changed the prompt by at least `alert_level` (`moderate` by default).
+Every channel kind shows the prompt and its versions, the label or pair it was compared with, the
+level, the behavioural verdict ("not evaluated yet" until evaluations of both versions exist), at
+most three explanation lines and a link to the diff. Template text is never part of a message:
+prompts can be confidential, and a receiver that needs the text fetches the diff with a token. The
+webhook document adds `prompt`, `from_version`, `to_version`, `level` and `behaviour`.
+
 ### Webhook
 
 A `webhook` channel posts vigily's own JSON document to any HTTP endpoint: a pager, a chat bot, an
@@ -232,11 +242,12 @@ Rules are an ordered list. Each matches alerts by any of:
 
 | Field | Matches |
 |---|---|
-| `kinds` | `behaviour_drift`, `data_drift`, `schedule_failed`, `connector_failed` |
+| `kinds` | `behaviour_drift`, `data_drift`, `schedule_failed`, `prompt_drift`, `connector_failed` |
 | `severities` | `warning`, `critical` |
 | `experiment` | a glob on the experiment (project) name |
 | `suite` | a glob on the suite's name or key |
 | `schedule` | a glob on the schedule's name |
+| `prompt` | a glob on the prompt's name (`support/*`), for prompt drift alerts |
 
 A field left out matches every alert; globs take `*` (any characters) and `?` (one). Every matching
 rule adds its channels. After the list, the alert goes to the channels marked default too, unless a
@@ -286,6 +297,14 @@ channels = ["on-call mail"]
 [rules.match]
 kinds = ["schedule_failed"]
 schedule = "nightly-*"
+
+# Changes to support prompts go to the team that owns them.
+[[rules]]
+name = "Support prompts"
+channels = ["support-ml"]
+[rules.match]
+kinds = ["prompt_drift"]
+prompt = "support/*"
 
 # Nothing from sandbox experiments.
 [[rules]]

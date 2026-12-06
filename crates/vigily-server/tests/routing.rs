@@ -160,6 +160,9 @@ fn alert(kind: AlertKind, severity: Severity, dedupe: &str) -> Alert {
         experiment: Some("intents".into()),
         suite_name: (kind != AlertKind::ScheduleFailed).then(|| "intent-clf-v2".into()),
         consecutive: None,
+        prompt: None,
+        prompt_versions: None,
+        prompt_drift: None,
     }
 }
 

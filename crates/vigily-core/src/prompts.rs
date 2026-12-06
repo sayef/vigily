@@ -200,8 +200,18 @@ fn check_template(t: &Template) -> Result<()> {
     Ok(())
 }
 
+/// A name the routes use for something else (`/api/v1/prompts/settings`).
+pub const RESERVED_NAMES: [&str; 1] = ["settings"];
+
 fn check_push(req: &NewPromptVersion) -> Result<()> {
     check_name(&req.name).map_err(invalid)?;
+    if RESERVED_NAMES.contains(&req.name.as_str()) {
+        return Err(invalid(format!(
+            "prompt name {:?} is reserved for the prompt settings; use another name, or put it in \
+             a folder (team/{})",
+            req.name, req.name
+        )));
+    }
     check_template(&req.template)?;
     if let Some(k) = req.kind {
         if k != req.template.kind() {
@@ -300,6 +310,12 @@ pub async fn prompts(rs: &dyn RecordStore, q: &PromptsQuery) -> Result<Vec<Promp
         }
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
+    if !out.is_empty() {
+        let mut summaries = crate::prompt_drift::summaries(rs).await?;
+        for p in &mut out {
+            p.drift = summaries.remove(&p.name);
+        }
+    }
     Ok(out)
 }
 
@@ -343,7 +359,9 @@ pub async fn resolve(rs: &dyn RecordStore, name: &str, q: &PromptQuery) -> Resul
 
 /// Every version of a prompt, newest first, with the labels that point at each.
 pub async fn versions(rs: &dyn RecordStore, name: &str) -> Result<PromptVersions> {
-    let p = head(rs, name).await?;
+    let mut p = head(rs, name).await?;
+    p.drift = crate::prompt_drift::summary(rs, name).await?;
+    let levels = crate::prompt_drift::previous_levels(rs, name).await?;
     let mut versions = Vec::new();
     for (_, v) in rs.scan(&versions_prefix(name)).await? {
         let v: PromptVersion = from_value(v)?;
@@ -360,6 +378,7 @@ pub async fn versions(rs: &dyn RecordStore, name: &str) -> Result<PromptVersions
             content_hash: v.content_hash,
             changes: v.changes,
             upstream_deleted: p.upstream_deleted.contains(&v.version),
+            drift: levels.get(&v.version).copied(),
         });
     }
     versions.reverse();
@@ -367,6 +386,19 @@ pub async fn versions(rs: &dyn RecordStore, name: &str) -> Result<PromptVersions
         prompt: p,
         versions,
     })
+}
+
+/// Every version of a prompt, oldest first, as stored (without labels).
+pub async fn all_versions(rs: &dyn RecordStore, name: &str) -> Result<Vec<PromptVersion>> {
+    let p = head(rs, name).await?;
+    let mut out = Vec::new();
+    for (_, v) in rs.scan(&versions_prefix(name)).await? {
+        let v: PromptVersion = from_value(v)?;
+        if v.version <= p.latest_version {
+            out.push(v);
+        }
+    }
+    Ok(out)
 }
 
 /// The changes to a prompt, newest first.
@@ -409,7 +441,10 @@ async fn write(
             to_value(e)?,
         ));
     }
-    rows.push((head_key(&head.name), to_value(head)?));
+    // The drift summary is kept under its own key, never with the head.
+    let mut stored = head.clone();
+    stored.drift = None;
+    rows.push((head_key(&head.name), to_value(&stored)?));
     rs.put(rows).await?;
     rs.flush().await
 }
@@ -472,6 +507,7 @@ pub async fn push(rs: &dyn RecordStore, req: NewPromptVersion, principal: &str) 
         created_at: at,
         updated_at: at,
         upstream_deleted: Vec::new(),
+        drift: None,
     });
     let mut events = Vec::new();
     let (mut version, created) = match newest {
@@ -603,6 +639,7 @@ pub async fn delete(rs: &dyn RecordStore, name: &str) -> Result<u32> {
     if !keys.is_empty() {
         rs.delete(keys).await?;
     }
+    crate::prompt_drift::forget(rs, name).await?;
     rs.flush().await?;
     Ok(p.latest_version)
 }
@@ -724,6 +761,7 @@ pub async fn import_version(
         created_at: at,
         updated_at: at,
         upstream_deleted: Vec::new(),
+        drift: None,
     });
     p.connector = Some(connector.to_string());
     // The version before it, for the line changes: the highest stored number below it.

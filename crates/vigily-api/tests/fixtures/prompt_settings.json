@@ -1,0 +1,33 @@
+{
+  "version": 2,
+  "thresholds": {
+    "text_moderate": 0.05,
+    "text_major": 0.25,
+    "temperature": 0.3
+  },
+  "watched_labels": [
+    "production"
+  ],
+  "alert_level": "moderate",
+  "notify_on": [
+    "improved"
+  ],
+  "cumulative_days": 30,
+  "prompts": {
+    "support/answer": {
+      "thresholds": {
+        "text_moderate": 0.1,
+        "text_major": 0.4,
+        "temperature": 0.3
+      },
+      "watched_labels": [
+        "production",
+        "staging"
+      ],
+      "alert_level": "major",
+      "notify_on": []
+    }
+  },
+  "updated_at": 1796511804000000,
+  "changed_by": "admin"
+}

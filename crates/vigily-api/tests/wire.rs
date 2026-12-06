@@ -146,6 +146,8 @@ fn notifications_keep_their_wire_shape() {
     same::<Deliveries>("deliveries");
     same::<TestResult>("channel_test");
     same::<WebhookPayload>("webhook_payload");
+    same::<WebhookPayload>("webhook_payload_prompt");
+    same::<Vec<evals::Alert>>("alerts_prompt");
     same::<Vec<evals::Alert>>("alerts_deliveries");
 }
 
@@ -153,6 +155,7 @@ fn notifications_keep_their_wire_shape() {
 fn routing_rules_keep_their_wire_shape() {
     use vigily_api::notifications::{Rules, RulesUpdate};
     same::<Rules>("rules");
+    same::<Rules>("rules_prompt");
     same::<RulesUpdate>("rules_update");
 }
 
@@ -168,6 +171,17 @@ fn prompts_keep_their_wire_shape() {
     same::<PromptEvents>("prompt_events");
     same::<NewPromptVersion>("prompt_new");
     same::<vigily_api::prompts::PromptLinks>("prompt_links");
+}
+
+#[test]
+fn prompt_drift_keeps_its_wire_shape() {
+    use vigily_api::prompt_drift::{Calibration, PromptDrift, PromptDrifts, PromptSettings};
+    same::<PromptDrift>("prompt_drift");
+    same::<PromptDrifts>("prompt_drifts");
+    same::<PromptSettings>("prompt_settings");
+    same::<Calibration>("prompt_calibration");
+    let p: Vec<evals::Alert> = serde_json::from_value(fixture("alerts_prompt")).unwrap();
+    assert_eq!(p[0].kind, evals::AlertKind::PromptDrift);
 }
 
 #[test]

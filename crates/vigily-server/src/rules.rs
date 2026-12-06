@@ -2,7 +2,8 @@
 //!
 //! The rules are one ordered list, kept as the record `notify/rules` with a version. Each rule
 //! matches alerts by kind, severity and glob patterns on the experiment, the suite (its key or
-//! name) and the schedule (`*` any characters, `?` one); an empty match takes every alert. Every
+//! name), the schedule and the prompt (`*` any characters, `?` one); an empty match takes every
+//! alert. Every
 //! matching rule adds its channels. After the list, the default rule sends the alert to every
 //! channel marked default, unless a matching rule has `stop` set. Disabled channels get nothing.
 //!
@@ -91,6 +92,7 @@ pub fn matches(rule: &Rule, a: &Alert) -> bool {
         && names(&m.experiment, &[a.experiment.as_deref()])
         && names(&m.suite, &[a.suite.as_deref(), a.suite_name.as_deref()])
         && names(&m.schedule, &[a.schedule.as_deref()])
+        && names(&m.prompt, &[a.prompt.as_deref()])
 }
 
 /// The ids of the channels `alert` goes to under `rules`, given every channel.
@@ -170,7 +172,7 @@ async fn put_rules(
     let req: RulesUpdate = serde_json::from_slice(&bytes).map_err(|e| {
         bad(format!(
             "send {{\"version\", \"rules\": [{{\"name\"?, \"match\": {{\"kinds\"?, \"severities\"?, \
-             \"experiment\"?, \"suite\"?, \"schedule\"?}}, \"channels\": [ids], \"stop\"?, \
+             \"experiment\"?, \"suite\"?, \"schedule\"?, \"prompt\"?}}, \"channels\": [ids], \"stop\"?, \
              \"consecutive\"?}}]}}: {e}"
         ))
     })?;
@@ -199,7 +201,7 @@ async fn put_rules(
         {
             return Err(bad(format!(
                 "rule {n} names an alert kind this engine does not know; the kinds are \
-                 behaviour_drift, data_drift, schedule_failed and connector_failed"
+                 behaviour_drift, data_drift, schedule_failed, prompt_drift and connector_failed"
             )));
         }
         for c in &r.channels {
@@ -209,9 +211,14 @@ async fn put_rules(
                 )));
             }
         }
-        for p in [&r.matches.experiment, &r.matches.suite, &r.matches.schedule]
-            .into_iter()
-            .flatten()
+        for p in [
+            &r.matches.experiment,
+            &r.matches.suite,
+            &r.matches.schedule,
+            &r.matches.prompt,
+        ]
+        .into_iter()
+        .flatten()
         {
             if p.chars().count() > 256 {
                 return Err(bad(format!(
@@ -306,6 +313,9 @@ mod tests {
             experiment: Some("intents".into()),
             suite_name: suite.map(str::to_string),
             consecutive: None,
+            prompt: None,
+            prompt_versions: None,
+            prompt_drift: None,
         }
     }
 
@@ -317,6 +327,35 @@ mod tests {
             stop,
             consecutive: None,
         }
+    }
+
+    #[test]
+    fn rules_match_prompt_drift_by_prompt_name() {
+        let mut a = alert(AlertKind::PromptDrift, Severity::Warning, None);
+        a.prompt = Some("support/answer".into());
+        let support = RuleMatch {
+            kinds: vec![AlertKind::PromptDrift],
+            prompt: Some("support/*".into()),
+            ..Default::default()
+        };
+        assert!(matches(&rule(support.clone(), &["c"], false), &a));
+        a.prompt = Some("billing/answer".into());
+        assert!(!matches(&rule(support, &["c"], false), &a));
+        // A prompt pattern never matches alerts without a prompt.
+        let b = alert(AlertKind::BehaviourDrift, Severity::Warning, Some("s"));
+        let any_prompt = RuleMatch {
+            prompt: Some("*".into()),
+            ..Default::default()
+        };
+        assert!(!matches(&rule(any_prompt, &["c"], false), &b));
+    }
+
+    #[test]
+    fn unknown_alert_kinds_read_from_newer_engines() {
+        let a: AlertKind = serde_json::from_value(serde_json::json!("connector_gone")).unwrap();
+        assert_eq!(a, AlertKind::Unknown);
+        let k: AlertKind = serde_json::from_value(serde_json::json!("prompt_drift")).unwrap();
+        assert_eq!(k, AlertKind::PromptDrift);
     }
 
     #[test]

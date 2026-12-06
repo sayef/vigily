@@ -17,7 +17,7 @@ vigily token rotate       replace the local engine's token
 vigily channels           list, add, edit, remove or test notification channels
 vigily rules              list, show or set the alert routing rules
 vigily secrets status     the encryption key and the state of every secret
-vigily prompts            list, push, show, label prompt versions; their history
+vigily prompts            list, push, show, label, diff prompt versions; history, calibration
 vigily connectors         list, add, edit, show, sync, status or remove Langfuse connectors
 ```
 
@@ -234,6 +234,8 @@ vigily prompts push support/answer --file answer.toml [--label staging] [-m "Sho
 vigily prompts show support/answer [--version 3 | --label staging]
 vigily prompts label support/answer 3 production
 vigily prompts history support/answer
+vigily prompts diff support/answer [FROM] [TO] [--json]
+vigily prompts calibrate support/answer [--json]
 ```
 
 The prompt registry ([Prompts](http-api.md#prompts) describes the model). `push` reads a version
@@ -269,6 +271,27 @@ model, parameters, variables, author and template; `--label latest` is the newes
 with their labels and the template lines each added and removed, then the label moves. Pushing and
 labelling need a token with `ingest`; reading needs `read`. A push may start the repository's
 engine, like `vigily schedules`; the other commands need an existing repository.
+
+`diff` prints a unified diff of the two templates (per message, three lines of context) and the
+drift verdict: the summary, each check's level and evidence, and the explanation
+([Prompt drift](http-api.md#prompt-drift) describes the checks). Without versions it compares the
+newest version with the one `production` points at, else with the version before. Its exit code
+gates CI:
+
+| Exit code | Verdict |
+|---|---|
+| 0 | `unchanged`, `cosmetic` or `minor` |
+| 3 | `moderate` |
+| 4 | `major`, or a behavioural `regressed` |
+
+```bash
+vigily prompts push support/answer --file answer.toml --label staging
+vigily prompts diff support/answer || [ $? -lt 4 ]   # fail the job on a major change only
+```
+
+`calibrate` lists the token distance and text level of every step of the prompt's history, the
+quantiles of the distances that changed the text, and the thresholds in force, so they can be set
+from how the team edits (per prompt, in `PUT /api/v1/prompts/settings`).
 
 ## vigily connectors
 

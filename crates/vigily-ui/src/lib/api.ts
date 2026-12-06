@@ -567,7 +567,7 @@ export interface DataDriftResponse {
 
 export interface Alert {
   id: string;
-  kind: "behaviour_drift" | "data_drift" | "schedule_failed" | "connector_failed";
+  kind: "behaviour_drift" | "data_drift" | "schedule_failed" | "prompt_drift" | "connector_failed";
   severity: "warning" | "critical";
   title: string;
   detail: string;
@@ -584,6 +584,12 @@ export interface Alert {
   experiment?: string;
   /** The suite's name, when the alert is about a suite. */
   suite_name?: string;
+  /** Prompt drift alerts: the prompt's name. */
+  prompt?: string;
+  /** Prompt drift alerts: the versions compared. */
+  prompt_versions?: { from: number; to: number };
+  /** Prompt drift alerts: the pair, the level or behavioural verdict, and the explanation. */
+  prompt_drift?: { pair: string; level?: string; behaviour?: string; summary: string; explanation?: string[] };
 }
 
 const enc = encodeURIComponent;

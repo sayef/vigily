@@ -1,0 +1,47 @@
+{
+  "name": "examples/support-answer",
+  "from": 1,
+  "to": 2,
+  "pair": "previous",
+  "level": "moderate",
+  "checks": [
+    {
+      "check": "structural",
+      "level": "moderate",
+      "findings": [
+        {
+          "what": "format_phrase_removed",
+          "level": "moderate",
+          "detail": "return only"
+        }
+      ]
+    },
+    {
+      "check": "text",
+      "level": "moderate",
+      "token_distance": 0.1163,
+      "changed_lines": 4,
+      "message": "template",
+      "messages": [
+        {
+          "message": "template",
+          "level": "moderate",
+          "token_distance": 0.1163,
+          "changed_lines": 4
+        }
+      ]
+    },
+    {
+      "check": "parameters",
+      "level": "unchanged",
+      "findings": []
+    }
+  ],
+  "summary": "examples/support-answer v1 → v2 (previous version): moderate change; an output-format instruction was removed: \"return only\"; not evaluated yet.",
+  "explanation": [
+    "An output-format instruction was removed: \"return only\".",
+    "Template rewritten: 12 % of its words changed."
+  ],
+  "computed_at": 0,
+  "config_digest": "aafdeb9e4de4c43b"
+}

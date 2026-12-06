@@ -208,6 +208,9 @@ fn alert(dedupe: &str) -> Alert {
         experiment: None,
         suite_name: None,
         consecutive: None,
+        prompt: None,
+        prompt_versions: None,
+        prompt_drift: None,
     }
 }
 

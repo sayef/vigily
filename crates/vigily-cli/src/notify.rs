@@ -560,8 +560,9 @@ struct RuleFile {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MatchFile {
+    /// Kinds by name; unknown names are refused (the API type reads them as `unknown`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    kinds: Vec<AlertKind>,
+    kinds: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     severities: Vec<Severity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -570,6 +571,8 @@ struct MatchFile {
     suite: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     schedule: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prompt: Option<String>,
 }
 
 impl MatchFile {
@@ -579,7 +582,36 @@ impl MatchFile {
             && self.experiment.is_none()
             && self.suite.is_none()
             && self.schedule.is_none()
+            && self.prompt.is_none()
     }
+}
+
+/// The alert kinds a rules file may name.
+const KINDS: [AlertKind; 5] = [
+    AlertKind::BehaviourDrift,
+    AlertKind::DataDrift,
+    AlertKind::ScheduleFailed,
+    AlertKind::PromptDrift,
+    AlertKind::ConnectorFailed,
+];
+
+/// The kinds of a rules file, refusing names this command line does not know.
+fn parse_kinds(rule: usize, names: &[String]) -> Result<Vec<AlertKind>> {
+    names
+        .iter()
+        .map(|n| {
+            KINDS
+                .iter()
+                .find(|k| kind_name(k) == *n)
+                .copied()
+                .with_context(|| {
+                    format!(
+                        "rule {rule}: unknown alert kind {n:?}; kinds are {}",
+                        KINDS.iter().map(kind_name).collect::<Vec<_>>().join(", ")
+                    )
+                })
+        })
+        .collect()
 }
 
 fn kind_name(k: &AlertKind) -> String {
@@ -615,6 +647,7 @@ fn match_text(m: &RuleMatch) -> String {
         ("experiment", &m.experiment),
         ("suite", &m.suite),
         ("schedule", &m.schedule),
+        ("prompt", &m.prompt),
     ] {
         if let Some(v) = v {
             parts.push(format!("{label} {v}"));
@@ -720,11 +753,12 @@ pub async fn rules(c: &Client, out: &mut dyn Write, action: &RulesAction) -> Res
                         stop: rule.stop,
                         consecutive: rule.consecutive,
                         matches: MatchFile {
-                            kinds: rule.matches.kinds,
+                            kinds: rule.matches.kinds.iter().map(kind_name).collect(),
                             severities: rule.matches.severities,
                             experiment: rule.matches.experiment,
                             suite: rule.matches.suite,
                             schedule: rule.matches.schedule,
+                            prompt: rule.matches.prompt,
                         },
                     })
                     .collect(),
@@ -736,8 +770,9 @@ pub async fn rules(c: &Client, out: &mut dyn Write, action: &RulesAction) -> Res
                     out,
                     "# vigily routing rules, in order. Alerts no rule stops also go to the channels\n\
                      # marked default. Change this file and apply it with: vigily rules set FILE\n\
-                     # Kinds: behaviour_drift, data_drift, schedule_failed. Severities: warning,\n\
-                     # critical. experiment, suite and schedule are globs (* any characters, ? one).\n\
+                     # Kinds: behaviour_drift, data_drift, schedule_failed, prompt_drift,\n\
+                     # connector_failed. Severities: warning, critical. experiment, suite, schedule\n\
+                     # and prompt are globs (* any characters, ? one).\n\
                      # consecutive = 2 sends drift alerts only once two runs in a row drifted."
                 )?;
                 write!(out, "{}", toml::to_string(&file)?)?;
@@ -772,11 +807,12 @@ pub async fn rules(c: &Client, out: &mut dyn Write, action: &RulesAction) -> Res
                 rules.push(Rule {
                     name: r.name.filter(|n| !n.is_empty()),
                     matches: RuleMatch {
-                        kinds: r.matches.kinds,
+                        kinds: parse_kinds(i + 1, &r.matches.kinds)?,
                         severities: r.matches.severities,
                         experiment: r.matches.experiment,
                         suite: r.matches.suite,
                         schedule: r.matches.schedule,
+                        prompt: r.matches.prompt,
                     },
                     channels: ids,
                     stop: r.stop,
@@ -821,18 +857,7 @@ fn parse_rules(file: &str, text: &str) -> Result<RulesFile> {
     } else {
         toml::from_str(text).with_context(|| format!("{file} is not a valid rules file"))?
     };
-    // Unknown kinds read as `Unknown` (so alerts of newer engines still list); a rules file must
-    // name real ones.
-    if rules
-        .rules
-        .iter()
-        .any(|r| r.matches.kinds.contains(&AlertKind::Unknown))
-    {
-        bail!(
-            "{file} names an unknown alert kind; use behaviour_drift, data_drift, schedule_failed \
-             or connector_failed"
-        );
-    }
+    // Kinds are read as names and checked by `parse_kinds`, which refuses unknown ones.
     Ok(rules)
 }
 

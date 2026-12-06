@@ -204,6 +204,7 @@ pub enum AlertKind {
     BehaviourDrift,
     DataDrift,
     ScheduleFailed,
+    PromptDrift,
     /// A connector's syncs failed several times in a row.
     ConnectorFailed,
     /// A kind this build does not know, from a newer engine. Never raised; routing rules refuse
@@ -249,6 +250,15 @@ pub struct Alert {
     /// Rules with `consecutive` hold an alert back until this reaches their count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consecutive: Option<u32>,
+    /// Prompt drift alerts: the prompt's name, for routing rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    /// Prompt drift alerts: the versions compared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_versions: Option<crate::prompt_drift::VersionPair>,
+    /// Prompt drift alerts: the pair, the level or verdict, and the explanation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_drift: Option<crate::prompt_drift::PromptAlert>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

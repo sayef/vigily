@@ -34,6 +34,7 @@ pub mod engine;
 pub mod evals_api;
 pub mod langfuse;
 pub mod monitor;
+pub mod prompt_watch;
 pub mod prompts_api;
 pub mod render;
 pub mod rules;

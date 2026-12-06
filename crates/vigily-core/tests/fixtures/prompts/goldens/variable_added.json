@@ -1,0 +1,47 @@
+{
+  "name": "examples/support-answer",
+  "from": 1,
+  "to": 2,
+  "pair": "previous",
+  "level": "moderate",
+  "checks": [
+    {
+      "check": "structural",
+      "level": "moderate",
+      "findings": [
+        {
+          "what": "variable_added",
+          "level": "moderate",
+          "detail": "language"
+        }
+      ]
+    },
+    {
+      "check": "text",
+      "level": "moderate",
+      "token_distance": 0.0769,
+      "changed_lines": 2,
+      "message": "system",
+      "messages": [
+        {
+          "message": "system",
+          "level": "moderate",
+          "token_distance": 0.0769,
+          "changed_lines": 2
+        }
+      ]
+    },
+    {
+      "check": "parameters",
+      "level": "unchanged",
+      "findings": []
+    }
+  ],
+  "summary": "examples/support-answer v1 → v2 (previous version): moderate change; variable {{language}} was added; not evaluated yet.",
+  "explanation": [
+    "Variable {{language}} was added; callers that do not pass it fail.",
+    "System message rewritten: 8 % of its words changed."
+  ],
+  "computed_at": 0,
+  "config_digest": "aafdeb9e4de4c43b"
+}

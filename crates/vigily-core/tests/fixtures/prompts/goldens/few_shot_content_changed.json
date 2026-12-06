@@ -1,0 +1,46 @@
+{
+  "name": "examples/support-answer",
+  "from": 1,
+  "to": 2,
+  "pair": "previous",
+  "level": "minor",
+  "checks": [
+    {
+      "check": "structural",
+      "level": "minor",
+      "findings": [
+        {
+          "what": "few_shot_changed",
+          "level": "minor"
+        }
+      ]
+    },
+    {
+      "check": "text",
+      "level": "minor",
+      "token_distance": 0.0313,
+      "changed_lines": 2,
+      "message": "assistant",
+      "messages": [
+        {
+          "message": "assistant",
+          "level": "minor",
+          "token_distance": 0.0313,
+          "changed_lines": 2
+        }
+      ]
+    },
+    {
+      "check": "parameters",
+      "level": "unchanged",
+      "findings": []
+    }
+  ],
+  "summary": "examples/support-answer v1 → v2 (previous version): minor change; the content of the few-shot examples changed; not evaluated yet.",
+  "explanation": [
+    "The content of the few-shot examples changed.",
+    "Assistant message edited: 3 % of its words changed."
+  ],
+  "computed_at": 0,
+  "config_digest": "aafdeb9e4de4c43b"
+}

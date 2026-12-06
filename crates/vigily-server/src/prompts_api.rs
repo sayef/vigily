@@ -12,12 +12,18 @@
 //! | `PUT /api/v1/prompts/{name}/labels/{label}`      | ingest | Points a label at a version (`{version}`) |
 //! | `DELETE /api/v1/prompts/{name}/labels/{label}`   | ingest | Removes a label |
 //! | `DELETE /api/v1/prompts/{name}`                  | admin  | Deletes the prompt, its versions and events |
+//! | `GET /api/v1/prompts/{name}/diff`                | read   | The drift verdict and side-by-side diff of two versions (`?from=&to=`) |
+//! | `GET /api/v1/prompts/{name}/drift`               | read   | Every verdict computed for the prompt, newest first |
+//! | `GET /api/v1/prompts/{name}/calibration`         | read   | The text distance of each step of the history |
+//! | `GET /api/v1/prompts/settings`                   | read   | Drift thresholds, watched labels and alert settings |
+//! | `PUT /api/v1/prompts/settings`                   | admin  | Replaces them (`version` as read; 409 when stale) |
 //!
 //! Names hold `/` for folders; in a path, send it as `%2F` (`prompts/support%2Fanswer`). Prompts
 //! imported by a connector answer 409 `prompt_imported` to pushes and label changes. Every new
 //! version, label change and deletion is also written to the audit trail (`prompt.created`,
 //! `prompt.labelled`, `prompt.unlabelled`, `prompt.deleted`, and `prompt.upstream_deleted` for an
-//! imported version deleted at its source).
+//! imported version deleted at its source). A new version or a move of a watched label is checked
+//! for drift ([`crate::prompt_watch`]) once it is stored.
 
 use std::sync::Arc;
 
@@ -29,11 +35,16 @@ use axum::routing::{get, put};
 use axum::{Extension, Json, Router};
 use serde::de::DeserializeOwned;
 use vigily_api::code;
+use vigily_api::prompt_drift::{
+    Calibration, DiffQuery, DriftLevel, PromptDrift, PromptDrifts, PromptSettings,
+};
 use vigily_api::prompts::{
     LinksQuery, NewPromptVersion, Prompt, PromptAction, PromptDeleted, PromptEvent, PromptEvents,
     PromptLinks, PromptQuery, PromptSource, PromptVersion, PromptVersions, Prompts, PromptsQuery,
-    SetLabel,
+    SetLabel, DEFAULT_LABEL,
 };
+use vigily_core::now_micros;
+use vigily_core::prompt_drift;
 use vigily_core::prompts::{self, Change};
 
 use crate::auth::{AuthContext, Scoped};
@@ -50,7 +61,11 @@ pub fn routes() -> Scoped {
                 .route("/prompts/{name}", get(show))
                 .route("/prompts/{name}/versions", get(versions))
                 .route("/prompts/{name}/events", get(events))
-                .route("/prompts/{name}/links", get(links)),
+                .route("/prompts/{name}/links", get(links))
+                .route("/prompts/{name}/diff", get(diff))
+                .route("/prompts/{name}/drift", get(drift))
+                .route("/prompts/{name}/calibration", get(calibration))
+                .route("/prompts/settings", get(get_settings)),
         )
         .ingest(
             Router::new()
@@ -60,7 +75,11 @@ pub fn routes() -> Scoped {
                     put(set_label).delete(remove_label),
                 ),
         )
-        .admin(Router::new().route("/prompts/{name}", axum::routing::delete(delete)))
+        .admin(
+            Router::new()
+                .route("/prompts/{name}", axum::routing::delete(delete))
+                .route("/prompts/settings", put(put_settings)),
+        )
 }
 
 fn parse<T: DeserializeOwned>(bytes: &[u8], shape: &str) -> Result<T, ApiError> {
@@ -171,6 +190,8 @@ async fn push(
     writable(prompts::prompt(&*s.records, &req.name).await?.as_ref())?;
     let c = prompts::push(&*s.records, req, &ctx.principal).await?;
     audit_change(&s, &c).await;
+    drop(_one);
+    crate::prompt_watch::on_change(&s, &c).await;
     let v = c.version.expect("a push answers its version");
     let status = if v.created == Some(true) {
         StatusCode::CREATED
@@ -193,7 +214,11 @@ async fn set_label(
     writable(prompts::prompt(&*s.records, &name).await?.as_ref())?;
     let c = prompts::set_label(&*s.records, &name, &label, req.version, &ctx.principal).await?;
     audit_change(&s, &c).await;
-    Ok(Json(c.prompt))
+    drop(_one);
+    crate::prompt_watch::on_change(&s, &c).await;
+    let mut p = c.prompt;
+    p.drift = prompt_drift::summary(&*s.records, &name).await?;
+    Ok(Json(p))
 }
 
 async fn remove_label(
@@ -217,4 +242,200 @@ async fn delete(
     let versions = prompts::delete(&*s.records, &name).await?;
     crate::audit::record(&*s.records, &ctx.principal, "prompt.deleted", &name).await;
     Ok(Json(PromptDeleted { name, versions }))
+}
+
+fn bad(m: impl Into<String>) -> ApiError {
+    ApiError::new(StatusCode::BAD_REQUEST, m)
+}
+
+/// The versions `q` names: `to` (default the newest), `from` (default where `production` points
+/// when that is another version, else the version before `to`).
+fn diff_versions(p: &Prompt, q: &DiffQuery) -> Result<(u32, u32), ApiError> {
+    let to = q.to.unwrap_or(p.latest_version);
+    let from = match q.from {
+        Some(f) => f,
+        None => match p.labels.get(DEFAULT_LABEL) {
+            Some(&v) if v != to => v,
+            _ if to > 1 => to - 1,
+            _ => {
+                return Err(bad(format!(
+                    "{} has only version {to}; push another version, or give from and to",
+                    p.name
+                )))
+            }
+        },
+    };
+    Ok((from, to))
+}
+
+async fn version_of(s: &AppState, name: &str, v: u32) -> Result<PromptVersion, ApiError> {
+    Ok(prompts::resolve(
+        &*s.records,
+        name,
+        &PromptQuery {
+            version: Some(v),
+            label: None,
+        },
+    )
+    .await?)
+}
+
+/// The head of a prompt, or 404.
+async fn head_of(s: &AppState, name: &str) -> Result<Prompt, ApiError> {
+    prompts::prompt(&*s.records, name).await?.ok_or_else(|| {
+        ApiError::new(StatusCode::NOT_FOUND, format!("prompt {name}")).with_code(code::NOT_FOUND)
+    })
+}
+
+async fn diff(
+    State(s): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    Query(q): Query<DiffQuery>,
+) -> ApiResult<PromptDrift> {
+    let head = head_of(&s, &name).await?;
+    let (from, to) = diff_versions(&head, &q)?;
+    let (a, b) = (
+        version_of(&s, &name, from).await?,
+        version_of(&s, &name, to).await?,
+    );
+    let eff = prompt_drift::settings(&*s.records).await?.effective(&name);
+    let pair = prompt_drift::pair_name(&head, from, to, &eff.watched_labels);
+    let mut d = prompt_drift::compare_cached(&*s.records, &a, &b, &pair, &eff.thresholds).await?;
+    d.blocks = prompt_drift::diff_blocks(&a, &b);
+    Ok(Json(d))
+}
+
+async fn drift(
+    State(s): State<Arc<AppState>>,
+    Path(name): Path<String>,
+) -> ApiResult<PromptDrifts> {
+    head_of(&s, &name).await?;
+    let t = prompt_drift::settings(&*s.records)
+        .await?
+        .effective(&name)
+        .thresholds;
+    let digest = prompt_drift::config_digest(&t);
+    let mut verdicts = Vec::new();
+    for d in prompt_drift::all_cached(&*s.records, &name).await? {
+        if d.config_digest == digest {
+            verdicts.push(d);
+            continue;
+        }
+        // Thresholds changed since: compute it again.
+        let (a, b) = (
+            version_of(&s, &name, d.from).await?,
+            version_of(&s, &name, d.to).await?,
+        );
+        verdicts.push(prompt_drift::compare_cached(&*s.records, &a, &b, &d.pair, &t).await?);
+    }
+    verdicts.sort_by(|x, y| y.to.cmp(&x.to).then(y.from.cmp(&x.from)));
+    Ok(Json(PromptDrifts { name, verdicts }))
+}
+
+async fn calibration(
+    State(s): State<Arc<AppState>>,
+    Path(name): Path<String>,
+) -> ApiResult<Calibration> {
+    let versions = prompts::all_versions(&*s.records, &name).await?;
+    let t = prompt_drift::settings(&*s.records)
+        .await?
+        .effective(&name)
+        .thresholds;
+    Ok(Json(prompt_drift::calibration(&name, &versions, &t)))
+}
+
+async fn get_settings(State(s): State<Arc<AppState>>) -> ApiResult<PromptSettings> {
+    Ok(Json(prompt_drift::settings(&*s.records).await?))
+}
+
+/// The most per-prompt overrides the settings hold.
+const MAX_OVERRIDES: usize = 1000;
+
+fn check_settings(p: &PromptSettings) -> Result<(), ApiError> {
+    let thresholds = std::iter::once(("", &p.thresholds)).chain(
+        p.prompts
+            .iter()
+            .filter_map(|(n, o)| o.thresholds.as_ref().map(|t| (n.as_str(), t))),
+    );
+    for (n, t) in thresholds {
+        let at = if n.is_empty() {
+            String::new()
+        } else {
+            format!(" (prompt {n})")
+        };
+        if !(0.0 < t.text_moderate && t.text_moderate < t.text_major && t.text_major <= 1.0) {
+            return Err(bad(format!(
+                "thresholds{at}: need 0 < text_moderate < text_major <= 1"
+            )));
+        }
+        if !(t.temperature > 0.0 && t.temperature.is_finite()) {
+            return Err(bad(format!("thresholds{at}: temperature must be above 0")));
+        }
+    }
+    let labels = std::iter::once(&p.watched_labels)
+        .chain(p.prompts.values().filter_map(|o| o.watched_labels.as_ref()));
+    for ls in labels {
+        if ls.len() > 20 {
+            return Err(bad("watch at most 20 labels"));
+        }
+        for l in ls {
+            vigily_api::prompts::check_label(l).map_err(bad)?;
+        }
+    }
+    let levels =
+        std::iter::once(p.alert_level).chain(p.prompts.values().filter_map(|o| o.alert_level));
+    for l in levels {
+        if l == DriftLevel::Unchanged {
+            return Err(bad(
+                "alert_level must be cosmetic, minor, moderate or major; unchanged would alert on \
+                 every push",
+            ));
+        }
+    }
+    if !(1..=365).contains(&p.cumulative_days) {
+        return Err(bad("cumulative_days must be between 1 and 365"));
+    }
+    if p.prompts.len() > MAX_OVERRIDES {
+        return Err(bad(format!("at most {MAX_OVERRIDES} prompt overrides")));
+    }
+    for n in p.prompts.keys() {
+        vigily_api::prompts::check_name(n).map_err(bad)?;
+    }
+    Ok(())
+}
+
+async fn put_settings(
+    State(s): State<Arc<AppState>>,
+    Extension(ctx): Extension<AuthContext>,
+    bytes: Bytes,
+) -> ApiResult<PromptSettings> {
+    let req: PromptSettings = parse(
+        &bytes,
+        "{\"version\", \"thresholds\"?: {\"text_moderate\", \"text_major\", \"temperature\"}, \
+         \"watched_labels\"?, \"alert_level\"?, \"notify_on\"?, \"cumulative_days\"?, \"prompts\"?}",
+    )?;
+    check_settings(&req)?;
+    let _one = s.prompts_lock.lock().await;
+    let current = prompt_drift::settings(&*s.records).await?;
+    if current.version != req.version {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            format!(
+                "the prompt settings changed since version {} (now version {}, by {}); read them \
+                 again and reapply your change",
+                req.version,
+                current.version,
+                current.changed_by.as_deref().unwrap_or("someone")
+            ),
+        ));
+    }
+    let next = PromptSettings {
+        version: current.version + 1,
+        updated_at: Some(now_micros()),
+        changed_by: Some(ctx.principal.clone()),
+        ..req
+    };
+    prompt_drift::put_settings(&*s.records, &next).await?;
+    crate::audit::record(&*s.records, &ctx.principal, "prompts.settings", "prompts").await;
+    Ok(Json(next))
 }

@@ -296,6 +296,10 @@ pub struct Prompt {
     /// history; no label points at them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub upstream_deleted: Vec<u32>,
+    /// The last drift verdict: the highest of the pairs checked at the last new version or move
+    /// of a watched label (answers only; never stored with the head).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drift: Option<crate::prompt_drift::DriftSummary>,
 }
 
 impl Prompt {
@@ -461,6 +465,9 @@ pub struct PromptVersionSummary {
     /// Imported versions deleted at the source.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub upstream_deleted: bool,
+    /// The static drift level against the previous version, once computed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drift: Option<crate::prompt_drift::DriftLevel>,
 }
 
 /// `GET prompts/{name}/versions`: the head and every version, newest first.

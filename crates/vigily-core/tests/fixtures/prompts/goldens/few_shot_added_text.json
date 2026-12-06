@@ -1,0 +1,47 @@
+{
+  "name": "examples/support-answer",
+  "from": 1,
+  "to": 2,
+  "pair": "previous",
+  "level": "major",
+  "checks": [
+    {
+      "check": "structural",
+      "level": "moderate",
+      "findings": [
+        {
+          "what": "few_shot_count_changed",
+          "level": "moderate",
+          "detail": "0 → 1"
+        }
+      ]
+    },
+    {
+      "check": "text",
+      "level": "major",
+      "token_distance": 0.4242,
+      "changed_lines": 4,
+      "message": "template",
+      "messages": [
+        {
+          "message": "template",
+          "level": "major",
+          "token_distance": 0.4242,
+          "changed_lines": 4
+        }
+      ]
+    },
+    {
+      "check": "parameters",
+      "level": "unchanged",
+      "findings": []
+    }
+  ],
+  "summary": "examples/support-answer v1 → v2 (previous version): major change; template rewritten: 42 % of its words changed; not evaluated yet.",
+  "explanation": [
+    "Template rewritten: 42 % of its words changed.",
+    "The number of few-shot examples changed: 0 → 1."
+  ],
+  "computed_at": 0,
+  "config_digest": "aafdeb9e4de4c43b"
+}

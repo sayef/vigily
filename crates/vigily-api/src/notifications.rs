@@ -269,7 +269,7 @@ pub struct WebhookPayload {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WebhookAlert {
     pub id: String,
-    /// `behaviour_drift`, `data_drift` or `schedule_failed`.
+    /// `behaviour_drift`, `data_drift`, `schedule_failed` or `prompt_drift`.
     pub kind: String,
     /// `warning` or `critical`.
     pub severity: String,
@@ -284,6 +284,21 @@ pub struct WebhookAlert {
     pub time: String,
     /// Alerts with the same key are raised once.
     pub dedupe: String,
+    /// Prompt drift alerts: the prompt's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    /// Prompt drift alerts: the version compared with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_version: Option<u32>,
+    /// Prompt drift alerts: the new version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_version: Option<u32>,
+    /// Prompt drift alerts: the static level (`moderate`, `major`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
+    /// Prompt drift alerts: the behavioural verdict (`regressed`, `improved`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behaviour: Option<String>,
 }
 
 /// Deliveries of one alert by status (`GET alerts`).
@@ -297,7 +312,7 @@ pub struct DeliverySummary {
 /// What a routing rule matches; every field left out matches everything.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RuleMatch {
-    /// Alert kinds: `behaviour_drift`, `data_drift`, `schedule_failed`.
+    /// Alert kinds: `behaviour_drift`, `data_drift`, `schedule_failed`, `prompt_drift`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<AlertKind>,
     /// `warning`, `critical`.
@@ -312,6 +327,9 @@ pub struct RuleMatch {
     /// A glob on the schedule's name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<String>,
+    /// A glob on the prompt's name (`support/*`), for prompt drift alerts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
 }
 
 /// A routing rule: alerts it matches go to its channels.

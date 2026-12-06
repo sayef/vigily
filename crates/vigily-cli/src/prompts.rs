@@ -33,6 +33,9 @@ use clap::Subcommand;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use vigily_api::client::Client;
+use vigily_api::prompt_drift::{
+    BehaviourVerdict, DiffBlock, DiffQuery, DiffTag, DriftCheck, DriftLevel, Finding, PromptDrift,
+};
 use vigily_api::prompts::{
     NewPromptVersion, Prompt, PromptAction, PromptKind, PromptQuery, PromptVersion, PromptsQuery,
     Template,
@@ -92,6 +95,29 @@ pub enum PromptsAction {
     History {
         /// The prompt's name.
         name: String,
+    },
+    /// Compare two versions: a unified diff of the template and the drift verdict. Without
+    /// versions, the newest against production (else against the version before it). Exits 0 for
+    /// no change or a minor one, 3 for a moderate change, 4 for a major change or a regression.
+    Diff {
+        /// The prompt's name.
+        name: String,
+        /// The version compared with.
+        from: Option<u32>,
+        /// The new version (default: the newest).
+        to: Option<u32>,
+        /// Print the verdict as JSON instead.
+        #[arg(long)]
+        json: bool,
+    },
+    /// The text distance of every step of a prompt's history, to set the text thresholds from
+    /// how the team edits.
+    Calibrate {
+        /// The prompt's name.
+        name: String,
+        /// Print the calibration as JSON instead.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -177,6 +203,13 @@ pub async fn prompts(c: &Client, out: &mut dyn Write, action: &PromptsAction) ->
             label,
         } => label_version(c, out, name, *version, label).await,
         PromptsAction::History { name } => history(c, out, name).await,
+        PromptsAction::Diff {
+            name,
+            from,
+            to,
+            json,
+        } => diff(c, out, name, *from, *to, *json).await,
+        PromptsAction::Calibrate { name, json } => calibrate(c, out, name, *json).await,
     }
 }
 
@@ -411,5 +444,210 @@ async fn history(c: &Client, out: &mut dyn Write, name: &str) -> Result<ExitCode
         writeln!(out, "Label moves, newest first:")?;
         write!(out, "{}", table(&["WHEN", "BY", "CHANGE"], &moves))?;
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The exit code of a verdict: 0 for no change or a minor one, 3 for moderate, 4 for major or a
+/// regression.
+pub fn diff_exit_code(d: &PromptDrift) -> u8 {
+    if d.level >= DriftLevel::Major || d.behaviour == Some(BehaviourVerdict::Regressed) {
+        4
+    } else if d.level == DriftLevel::Moderate {
+        3
+    } else {
+        0
+    }
+}
+
+/// Lines of context around each change in the unified diff.
+const CONTEXT: usize = 3;
+
+fn span_text(l: &vigily_api::prompt_drift::DiffLine) -> String {
+    l.spans.iter().map(|s| s.text.as_str()).collect()
+}
+
+/// One block as a unified diff: changed lines with three lines of context.
+fn write_block(out: &mut dyn Write, from: u32, to: u32, b: &DiffBlock) -> Result<()> {
+    let changed: Vec<usize> = (0..b.lines.len())
+        .filter(|i| b.lines[*i].tag != DiffTag::Equal)
+        .collect();
+    if changed.is_empty() {
+        return Ok(());
+    }
+    writeln!(out, "--- v{from} {}", b.message)?;
+    writeln!(out, "+++ v{to} {}", b.message)?;
+    let near = |i: usize| changed.iter().any(|c| c.abs_diff(i) <= CONTEXT);
+    let mut gap = false;
+    for (i, l) in b.lines.iter().enumerate() {
+        if !near(i) {
+            gap = true;
+            continue;
+        }
+        if gap {
+            writeln!(out, "@@")?;
+            gap = false;
+        }
+        let mark = match l.tag {
+            DiffTag::Equal => ' ',
+            DiffTag::Delete => '-',
+            DiffTag::Insert => '+',
+        };
+        writeln!(out, "{mark}{}", span_text(l))?;
+    }
+    Ok(())
+}
+
+fn findings_text(f: &[Finding]) -> String {
+    f.iter()
+        .map(|x| {
+            let mut s = x.what.clone();
+            if let Some(k) = &x.key {
+                s.push(' ');
+                s.push_str(k);
+            }
+            if let Some(d) = &x.detail {
+                s.push(' ');
+                s.push_str(d);
+            }
+            s
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+async fn diff(
+    c: &Client,
+    out: &mut dyn Write,
+    name: &str,
+    from: Option<u32>,
+    to: Option<u32>,
+    json: bool,
+) -> Result<ExitCode> {
+    let d = c
+        .prompt_diff(name, &DiffQuery { from, to })
+        .await
+        .map_err(|e| explain(e, c))?;
+    if json {
+        let mut v = d.clone();
+        v.blocks.clear();
+        writeln!(out, "{}", serde_json::to_string_pretty(&v)?)?;
+        return Ok(ExitCode::from(diff_exit_code(&d)));
+    }
+    let mut any = false;
+    for b in &d.blocks {
+        if b.lines.iter().any(|l| l.tag != DiffTag::Equal) {
+            any = true;
+            write_block(out, d.from, d.to, b)?;
+        }
+    }
+    if !any {
+        writeln!(
+            out,
+            "The templates of v{} and v{} are the same.",
+            d.from, d.to
+        )?;
+    }
+    writeln!(out)?;
+    writeln!(out, "{}", d.summary)?;
+    writeln!(out)?;
+    let mut rows = Vec::new();
+    for ch in &d.checks {
+        match ch {
+            DriftCheck::Structural(s) => rows.push(vec![
+                "structural".into(),
+                s.level.as_str().into(),
+                clip(&findings_text(&s.findings), 80),
+            ]),
+            DriftCheck::Text(t) => rows.push(vec![
+                "text".into(),
+                t.level.as_str().into(),
+                if t.level > DriftLevel::Unchanged {
+                    format!(
+                        "token distance {:.3}{}, {} lines changed",
+                        t.token_distance,
+                        t.message
+                            .as_ref()
+                            .map(|m| format!(" ({m})"))
+                            .unwrap_or_default(),
+                        t.changed_lines
+                    )
+                } else {
+                    String::new()
+                },
+            ]),
+            DriftCheck::Parameters(p) => rows.push(vec![
+                "parameters".into(),
+                p.level.as_str().into(),
+                clip(&findings_text(&p.findings), 80),
+            ]),
+            DriftCheck::Other => {}
+        }
+    }
+    write!(out, "{}", table(&["CHECK", "LEVEL", "EVIDENCE"], &rows))?;
+    if !d.explanation.is_empty() {
+        writeln!(out)?;
+        for l in &d.explanation {
+            writeln!(out, "- {l}")?;
+        }
+    }
+    Ok(ExitCode::from(diff_exit_code(&d)))
+}
+
+async fn calibrate(c: &Client, out: &mut dyn Write, name: &str, json: bool) -> Result<ExitCode> {
+    let cal = c
+        .prompt_calibration(name)
+        .await
+        .map_err(|e| explain(e, c))?;
+    if json {
+        writeln!(out, "{}", serde_json::to_string_pretty(&cal)?)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if cal.steps.is_empty() {
+        writeln!(
+            out,
+            "{name} has one version; calibration needs at least two."
+        )?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let rows: Vec<Vec<String>> = cal
+        .steps
+        .iter()
+        .map(|s| {
+            vec![
+                format!("v{} → v{}", s.from, s.to),
+                format!("{:.3}", s.token_distance),
+                s.level.as_str().into(),
+            ]
+        })
+        .collect();
+    write!(
+        out,
+        "{}",
+        table(&["STEP", "TOKEN DISTANCE", "TEXT LEVEL"], &rows)
+    )?;
+    writeln!(out)?;
+    if cal.quantiles.is_empty() {
+        writeln!(out, "Too few text changes for quantiles.")?;
+    } else {
+        let q: Vec<String> = ["p50", "p75", "p90", "p95", "max"]
+            .iter()
+            .filter_map(|k| cal.quantiles.get(*k).map(|v| format!("{k} {v:.3}")))
+            .collect();
+        writeln!(out, "Token distance of text changes: {}", q.join(", "))?;
+    }
+    writeln!(
+        out,
+        "Thresholds: moderate from {:.3}, major from {:.3}.",
+        cal.thresholds.text_moderate, cal.thresholds.text_major
+    )?;
+    let counts: Vec<String> = ["unchanged", "cosmetic", "minor", "moderate", "major"]
+        .iter()
+        .filter_map(|l| cal.levels.get(*l).map(|n| format!("{n} {l}")))
+        .collect();
+    writeln!(out, "Steps by text level: {}.", counts.join(", "))?;
+    writeln!(
+        out,
+        "Set per-prompt thresholds under prompts.\"{name}\".thresholds with PUT /api/v1/prompts/settings."
+    )?;
     Ok(ExitCode::SUCCESS)
 }

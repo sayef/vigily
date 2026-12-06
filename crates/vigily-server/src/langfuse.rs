@@ -596,6 +596,17 @@ impl Run<'_> {
         for e in events {
             crate::prompts_api::audit(self.state, name, e).await;
         }
+        // Imported versions and label moves are checked for drift like pushed ones.
+        if !events.is_empty() {
+            if let Ok(Some(prompt)) = registry::prompt(&*self.state.records, name).await {
+                let change = registry::Change {
+                    prompt,
+                    version: None,
+                    events: events.to_vec(),
+                };
+                crate::prompt_watch::on_change(self.state, &change).await;
+            }
+        }
     }
 
     /// Imports one version; returns whether the version is stored now.

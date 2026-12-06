@@ -1,0 +1,40 @@
+{
+  "name": "examples/support-answer",
+  "from": 1,
+  "to": 2,
+  "pair": "previous",
+  "level": "minor",
+  "checks": [
+    {
+      "check": "structural",
+      "level": "unchanged",
+      "findings": []
+    },
+    {
+      "check": "text",
+      "level": "minor",
+      "token_distance": 0.0027,
+      "changed_lines": 2,
+      "message": "template",
+      "messages": [
+        {
+          "message": "template",
+          "level": "minor",
+          "token_distance": 0.0027,
+          "changed_lines": 2
+        }
+      ]
+    },
+    {
+      "check": "parameters",
+      "level": "unchanged",
+      "findings": []
+    }
+  ],
+  "summary": "examples/support-answer v1 → v2 (previous version): minor change; template edited: 0.3 % of its words changed; not evaluated yet.",
+  "explanation": [
+    "Template edited: 0.3 % of its words changed."
+  ],
+  "computed_at": 0,
+  "config_digest": "aafdeb9e4de4c43b"
+}

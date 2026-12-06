@@ -1,0 +1,47 @@
+{
+  "name": "examples/support-answer",
+  "from": 1,
+  "to": 2,
+  "pair": "previous",
+  "level": "moderate",
+  "checks": [
+    {
+      "check": "structural",
+      "level": "moderate",
+      "findings": [
+        {
+          "what": "format_phrase_added",
+          "level": "moderate",
+          "detail": "respond in json"
+        }
+      ]
+    },
+    {
+      "check": "text",
+      "level": "moderate",
+      "token_distance": 0.1724,
+      "changed_lines": 2,
+      "message": "system",
+      "messages": [
+        {
+          "message": "system",
+          "level": "moderate",
+          "token_distance": 0.1724,
+          "changed_lines": 2
+        }
+      ]
+    },
+    {
+      "check": "parameters",
+      "level": "unchanged",
+      "findings": []
+    }
+  ],
+  "summary": "examples/support-answer v1 → v2 (previous version): moderate change; an output-format instruction was added: \"respond in json\"; not evaluated yet.",
+  "explanation": [
+    "An output-format instruction was added: \"respond in json\".",
+    "System message rewritten: 17 % of its words changed."
+  ],
+  "computed_at": 0,
+  "config_digest": "aafdeb9e4de4c43b"
+}
