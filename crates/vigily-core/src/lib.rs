@@ -33,6 +33,7 @@ pub mod model;
 pub mod prompt_behaviour;
 pub mod prompt_drift;
 pub mod prompt_evidence;
+pub mod prompt_linked;
 pub mod prompt_traces;
 pub mod prompts;
 pub mod query;

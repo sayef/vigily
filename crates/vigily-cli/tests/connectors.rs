@@ -188,10 +188,15 @@ async fn connectors_are_added_synced_shown_and_removed_without_showing_secrets()
     assert_eq!(r.unwrap(), ExitCode::SUCCESS, "{out}");
     assert_eq!(asked, ["secret_key", "webhook_secret"]);
     assert!(out.contains("langfuse/team/<name>"), "{out}");
+    // Adding it syncs it at once.
+    assert!(
+        out.contains("First sync: full sync") && out.contains("1 new versions"),
+        "{out}"
+    );
 
     let (r, out, _) = cmd(&c, &["connectors", "sync", "team"], &[]).await;
     assert_eq!(r.unwrap(), ExitCode::SUCCESS, "{out}");
-    assert!(out.contains("1 new versions"), "{out}");
+    assert!(out.contains("0 new versions"), "{out}");
     let p = c
         .prompt("langfuse/team/greeting", &Default::default())
         .await
@@ -204,6 +209,37 @@ async fn connectors_are_added_synced_shown_and_removed_without_showing_secrets()
     assert!(out.contains("interval: 600 s"), "{out}");
     assert!(out.contains("/webhook"), "{out}");
     assert!(!out.contains(&secret) && !out.contains("whsec-cli-test"));
+
+    let (r, _, _) = cmd(&c, &["connectors", "edit", "team", "--interval", "1d"], &[]).await;
+    assert_eq!(r.unwrap(), ExitCode::SUCCESS);
+    let (_, out, _) = cmd(&c, &["connectors", "show", "team"], &[]).await;
+    assert!(out.contains("interval: 86400 s"), "{out}");
+
+    // A connector added disabled is not synced.
+    let (r, out, _) = cmd(
+        &c,
+        &[
+            "connectors",
+            "add",
+            "paused",
+            "--public-key",
+            PUBLIC_KEY,
+            "--host",
+            &host,
+            "--env",
+            "secret_key=LANGFUSE_SECRET_KEY",
+            "--disabled",
+        ],
+        &[],
+    )
+    .await;
+    assert_eq!(r.unwrap(), ExitCode::SUCCESS, "{out}");
+    assert!(
+        out.contains("It is disabled") && !out.contains("First sync"),
+        "{out}"
+    );
+    let (r, _, _) = cmd(&c, &["connectors", "remove", "paused"], &[]).await;
+    assert_eq!(r.unwrap(), ExitCode::SUCCESS);
 
     let (r, out, _) = cmd(&c, &["connectors", "list"], &[]).await;
     assert_eq!(r.unwrap(), ExitCode::SUCCESS);

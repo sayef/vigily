@@ -13,10 +13,20 @@
 //!
 //! **Linked schedules.** A prompt's linked schedules (its settings' `schedules`, and every
 //! configured schedule whose `prompt` names it) start once per version, with
-//! `VIGILY_PROMPT=name@N`, when version N is created or a watched label moves to it. While they
-//! run, the static alert is held (`prp/{name}/{from}-{to}`); the monitor drops it when the
-//! behavioural verdict on the version arrives first, and sends it once the runs ended without one
-//! (or after a day).
+//! `VIGILY_PROMPT=name@N`, when version N is created or a watched label moves to it. The first
+//! version has no earlier version to compare and starts nothing (`first_version`). A schedule that
+//! is busy (a run, or the retry delay between attempts, is in progress) gets the version in its
+//! pending slot for the prompt instead (`pending`); it starts when the run ends, or at the next
+//! monitor tick after a restart. Each slot holds one version: a later change takes it, and the
+//! version it held becomes `superseded`. So pushes and label moves queue at most one run per
+//! linked schedule and prompt, however fast they come. [`vigily_core::prompt_linked`] keeps the
+//! records and the slots.
+//!
+//! While the runs go or wait, the static alert is held (`prp/{name}/{from}-{to}`); the monitor
+//! drops it when the behavioural verdict on the version arrives first, and sends it once the runs
+//! ended without one (or after a day). A version superseded in every schedule will not be
+//! evaluated, so its held alert goes out at the next tick, with a line that names the version that
+//! took its place.
 //!
 //! **Behaviour.** Each monitor tick compares the versions evaluated in a prompt suite (see
 //! [`vigily_core::prompt_behaviour`]): each against the evaluated version before it, and the
@@ -40,19 +50,22 @@
 //! change point and at the alarm. A prompt suite whose runs are exactly an evaluation suite's is
 //! left to the suite's own check, so one drift sends one alert.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use vigily_api::evals::{Alert, AlertKind, ScheduleRunStatus, Severity};
-use vigily_api::prompts::PromptRef;
-use vigily_api::prompts::{PromptQuery, PromptSuite, PromptVersion, PromptsQuery};
+use vigily_api::prompts::{
+    LinkedSchedule, LinkedState, LinkedVersion, PromptQuery, PromptRef, PromptSuite, PromptVersion,
+    PromptsQuery,
+};
 use vigily_core::drift::Level;
 use vigily_core::prompt_drift::{
     self, BehaviourSource, BehaviourVerdict, DriftCheck, DriftLevel, DriftSummary,
     EffectiveSettings, PromptAlert, PromptDrift, VersionPair, CUMULATIVE_LABEL, PAIR_CUMULATIVE,
     PAIR_PREVIOUS, PROMPT_ENV,
 };
+use vigily_core::prompt_linked::{self, Pending};
 use vigily_core::prompts::{self, Change};
 use vigily_core::{
     evals, now_micros, prompt_behaviour, prompt_evidence, prompt_traces, RecordStore, RunStatus,
@@ -74,7 +87,8 @@ pub struct Held {
     pub alert: Alert,
     /// The version the alert is about.
     pub to: u32,
-    /// (schedule, schedule run id) started for it.
+    /// (schedule, schedule run id) started for it when the alert was held. The version's linked
+    /// record, when it has one, is read instead: it also knows the runs that were pending.
     pub runs: Vec<(String, String)>,
     /// UTC microseconds after which it is sent whatever happened.
     pub due: i64,
@@ -202,6 +216,9 @@ async fn check(state: &AppState, c: &Change) -> vigily_core::Result<Vec<PromptDr
             production_then,
         );
         if pairs.is_empty() {
+            // No earlier version to compare: the linked schedules start from the next one, and
+            // the record says so, so it does not read as a skip.
+            first_version(state, name, t.to, &eff).await?;
             continue;
         }
         let to = version(state, name, t.to).await?;
@@ -223,13 +240,18 @@ async fn check(state: &AppState, c: &Change) -> vigily_core::Result<Vec<PromptDr
             .cloned()
             .expect("at least one pair");
         prompt_drift::put_summary(rs, name, &DriftSummary::from(&top)).await?;
-        let started = start_linked(state, name, t.to, &eff).await?;
+        let linked = start_linked(state, name, t.to, &eff).await?;
         if top.level >= eff.alert_level && top.level > DriftLevel::Unchanged {
             let alert = static_alert(&top);
+            let waits = linked.as_ref().is_some_and(|l| {
+                l.schedules
+                    .iter()
+                    .any(|x| matches!(x.state, LinkedState::Started | LinkedState::Pending))
+            });
             if behaviour_known(rs, name, t.to).await? {
                 // The evaluations already spoke: a static alert would only repeat less.
                 tracing::info!(prompt = %name, version = t.to, "static prompt alert suppressed");
-            } else if started.is_empty() {
+            } else if !waits {
                 crate::monitor::notify(state, alert).await;
             } else {
                 hold(
@@ -237,7 +259,7 @@ async fn check(state: &AppState, c: &Change) -> vigily_core::Result<Vec<PromptDr
                     &Held {
                         alert,
                         to: t.to,
-                        runs: started,
+                        runs: linked.as_ref().map(started_runs).unwrap_or_default(),
                         due: now_micros() + HOLD,
                     },
                     top.from,
@@ -266,47 +288,230 @@ pub fn linked_schedules(
         .collect()
 }
 
+/// The (schedule, run id) pairs started for a version.
+fn started_runs(l: &LinkedVersion) -> Vec<(String, String)> {
+    l.schedules
+        .iter()
+        .filter_map(|x| Some((x.schedule.clone(), x.run.clone()?)))
+        .collect()
+}
+
+/// Records that version `to` is the first: nothing to compare, nothing started. Only for prompts
+/// with linked schedules, and only once.
+async fn first_version(
+    state: &AppState,
+    name: &str,
+    to: u32,
+    eff: &EffectiveSettings,
+) -> vigily_core::Result<()> {
+    if linked_schedules(state, name, eff).is_empty() {
+        return Ok(());
+    }
+    let rs = &*state.records;
+    let _one = state.linked_lock.lock().await;
+    if prompt_linked::get(rs, name, to).await?.is_some() {
+        return Ok(());
+    }
+    let mut l = LinkedVersion {
+        state: LinkedState::FirstVersion,
+        at: now_micros(),
+        schedules: Vec::new(),
+        superseded_by: None,
+        note: String::new(),
+    };
+    prompt_linked::summarize(&mut l);
+    tracing::info!(prompt = %name, version = to, "linked schedules not started: no earlier version to compare");
+    prompt_linked::save(rs, name, &[(to, &l)], &[], Vec::new()).await
+}
+
 /// Starts the linked schedules once for version `to`, with `VIGILY_PROMPT=name@to`. A schedule
-/// that is running now is not started again. Returns the runs started for the version, now or at
-/// an earlier change.
+/// that is busy gets the version in its pending slot instead; the version that held the slot
+/// becomes superseded. A version seen before keeps its record, except that schedules it was
+/// superseded in are tried again (a watched label moved to it). Returns the version's record, or
+/// none when no schedule is linked.
 async fn start_linked(
     state: &AppState,
     name: &str,
     to: u32,
     eff: &EffectiveSettings,
-) -> vigily_core::Result<Vec<(String, String)>> {
+) -> vigily_core::Result<Option<LinkedVersion>> {
     let linked = linked_schedules(state, name, eff);
     let Some(arc) = state.arc().filter(|_| !linked.is_empty()) else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     let rs = &*state.records;
-    let marker = format!("prl/{}/{to:010}", esc(name));
-    if let Some(m) = rs.get(&marker).await? {
-        // Started for this version before: the same runs hold its alerts.
-        return Ok(serde_json::from_value(m["runs"].clone()).unwrap_or_default());
-    }
-    let mut started = Vec::new();
+    let _one = state.linked_lock.lock().await;
+    let now = now_micros();
+    let existing = prompt_linked::get(rs, name, to).await?;
+    let mut record = match existing {
+        Some(l)
+            if !l
+                .schedules
+                .iter()
+                .any(|x| x.state == LinkedState::Superseded) =>
+        {
+            // Seen before: the same runs hold its alerts.
+            return Ok(Some(l));
+        }
+        Some(l) => l,
+        None => LinkedVersion {
+            state: LinkedState::NotStarted,
+            at: now,
+            schedules: Vec::new(),
+            superseded_by: None,
+            note: String::new(),
+        },
+    };
+    let fresh = record.schedules.is_empty();
+    let mut others: BTreeMap<u32, LinkedVersion> = BTreeMap::new();
+    let (mut slots, mut remove) = (Vec::new(), Vec::new());
     for mut cfg in linked {
-        let running = evals::schedule_runs(rs, &cfg.name)
+        let i = match record.schedules.iter().position(|x| x.schedule == cfg.name) {
+            Some(i) if record.schedules[i].state == LinkedState::Superseded => i,
+            Some(_) => continue,
+            None if fresh => {
+                record.schedules.push(LinkedSchedule {
+                    schedule: cfg.name.clone(),
+                    state: LinkedState::NotStarted,
+                    run: None,
+                    superseded_by: None,
+                    at: now,
+                });
+                record.schedules.len() - 1
+            }
+            None => continue,
+        };
+        let entry = &mut record.schedules[i];
+        entry.at = now;
+        entry.superseded_by = None;
+        if !cfg.enabled {
+            entry.state = LinkedState::NotStarted;
+            tracing::info!(schedule = %cfg.name, prompt = %name, version = to, "linked schedule disabled");
+            continue;
+        }
+        // A version already waiting for this schedule gives up its place to this one.
+        let slot_key = prompt_linked::slot_key(&cfg.name, name);
+        if let Some(old) = rs
+            .get(&slot_key)
             .await?
-            .iter()
-            .any(|r| r.status == ScheduleRunStatus::Running);
-        if running || !cfg.enabled {
-            tracing::info!(schedule = %cfg.name, prompt = %name, "linked schedule not started: running or disabled");
+            .and_then(|v| serde_json::from_value::<Pending>(v).ok())
+            .filter(|p| p.version != to)
+        {
+            if let std::collections::btree_map::Entry::Vacant(e) = others.entry(old.version) {
+                if let Some(l) = prompt_linked::get(rs, name, old.version).await? {
+                    e.insert(l);
+                }
+            }
+            if let Some(o) = others.get_mut(&old.version) {
+                for x in o
+                    .schedules
+                    .iter_mut()
+                    .filter(|x| x.schedule == cfg.name && x.state == LinkedState::Pending)
+                {
+                    x.state = LinkedState::Superseded;
+                    x.superseded_by = Some(to);
+                    x.at = now;
+                }
+                prompt_linked::summarize(o);
+            }
+            tracing::info!(schedule = %cfg.name, prompt = %name, version = old.version, by = to, "pending linked run superseded");
+            remove.push(slot_key.clone());
+        }
+        if crate::scheduler::is_busy(state, &cfg.name).await? {
+            entry.state = LinkedState::Pending;
+            slots.push(Pending {
+                schedule: cfg.name.clone(),
+                prompt: name.to_string(),
+                version: to,
+                at: now,
+            });
+            remove.retain(|k| k != &slot_key);
+            tracing::info!(schedule = %cfg.name, prompt = %name, version = to, "linked schedule busy: version pending");
             continue;
         }
         cfg.env
             .insert(PROMPT_ENV.to_string(), format!("{name}@{to}"));
         let run = crate::scheduler::start_now(arc.clone(), cfg.clone()).await;
-        started.push((cfg.name, run.id));
+        entry.state = LinkedState::Started;
+        entry.run = Some(run.id);
     }
-    rs.put(vec![(
-        marker,
-        serde_json::json!({"at": now_micros(), "runs": started}),
-    )])
-    .await?;
-    rs.flush().await?;
-    Ok(started)
+    prompt_linked::summarize(&mut record);
+    let mut versions: Vec<(u32, &LinkedVersion)> = others.iter().map(|(v, l)| (*v, l)).collect();
+    versions.push((to, &record));
+    let slots: Vec<&Pending> = slots.iter().collect();
+    prompt_linked::save(rs, name, &versions, &slots, remove).await?;
+    Ok(Some(record))
+}
+
+/// Starts the versions waiting in pending slots whose schedule is free now: when a schedule run
+/// ends, and on every monitor tick (which covers slots left by an engine that stopped). A slot
+/// whose prompt version is gone, or whose schedule is disabled or no longer configured, is
+/// dropped and its version marked `not_started`. Failures are logged. (Boxed: a run it starts
+/// calls it again when it ends.)
+pub fn start_pending(
+    state: &AppState,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+    Box::pin(async move {
+        if let Err(e) = try_start_pending(state).await {
+            tracing::warn!(error = %e, "starting pending linked schedules failed");
+        }
+    })
+}
+
+async fn try_start_pending(state: &AppState) -> vigily_core::Result<()> {
+    let rs = &*state.records;
+    let Some(arc) = state.arc() else {
+        return Ok(());
+    };
+    let _one = state.linked_lock.lock().await;
+    for p in prompt_linked::slots(rs).await? {
+        let key = prompt_linked::slot_key(&p.schedule, &p.prompt);
+        if crate::scheduler::is_busy(state, &p.schedule).await? {
+            continue;
+        }
+        let mut record = prompt_linked::get(rs, &p.prompt, p.version).await?;
+        let cfg = state
+            .config
+            .schedule
+            .iter()
+            .find(|c| c.name == p.schedule && c.enabled)
+            .cloned();
+        let exists = version(state, &p.prompt, p.version).await.is_ok();
+        let now = now_micros();
+        let entry = record.as_mut().and_then(|l| {
+            l.schedules
+                .iter_mut()
+                .find(|x| x.schedule == p.schedule && x.state == LinkedState::Pending)
+        });
+        match (cfg, exists, entry) {
+            (Some(mut cfg), true, Some(entry)) => {
+                cfg.env.insert(
+                    PROMPT_ENV.to_string(),
+                    format!("{}@{}", p.prompt, p.version),
+                );
+                let run = crate::scheduler::start_now(arc.clone(), cfg).await;
+                tracing::info!(schedule = %p.schedule, prompt = %p.prompt, version = p.version, "pending linked schedule started");
+                entry.state = LinkedState::Started;
+                entry.run = Some(run.id);
+                entry.at = now;
+            }
+            (_, _, Some(entry)) => {
+                entry.state = LinkedState::NotStarted;
+                entry.at = now;
+            }
+            // The record no longer waits on this slot (or is gone): only the slot goes.
+            (_, _, None) => {}
+        }
+        let rows: Vec<(u32, &LinkedVersion)> = match record.as_mut() {
+            Some(l) => {
+                prompt_linked::summarize(l);
+                vec![(p.version, &*l)]
+            }
+            None => Vec::new(),
+        };
+        prompt_linked::save(rs, &p.prompt, &rows, &[], vec![key]).await?;
+    }
+    Ok(())
 }
 
 /// Whether any verdict on version `to` carries behavioural evidence.
@@ -469,6 +674,7 @@ pub fn outputs_alert(d: &PromptDrift) -> Option<Alert> {
 /// failures are logged.
 pub async fn tick(state: &AppState, seen: &Mutex<HashMap<String, String>>) -> usize {
     let mut raised = 0;
+    start_pending(state).await;
     match behaviour_tick(state, seen).await {
         Ok(n) => raised += n,
         Err(e) => tracing::warn!(error = %e, "prompt behaviour check failed"),
@@ -736,8 +942,12 @@ async fn held_tick(state: &AppState) -> vigily_core::Result<usize> {
             rs.delete(vec![key]).await?;
             continue;
         }
-        let mut ended = true;
-        for (schedule, id) in &h.runs {
+        let record = prompt_linked::get(rs, &name, h.to).await?;
+        let runs = record.as_ref().map_or_else(|| h.runs.clone(), started_runs);
+        let mut ended = !record
+            .as_ref()
+            .is_some_and(|l| l.schedules.iter().any(|x| x.state == LinkedState::Pending));
+        for (schedule, id) in &runs {
             let runs = evals::schedule_runs(rs, schedule).await?;
             if runs
                 .iter()
@@ -747,7 +957,18 @@ async fn held_tick(state: &AppState) -> vigily_core::Result<usize> {
             }
         }
         if ended || now_micros() >= h.due {
-            raised += crate::monitor::notify(state, h.alert.clone()).await as usize;
+            let mut alert = h.alert.clone();
+            for x in record.iter().flat_map(|l| &l.schedules) {
+                if let (LinkedState::Superseded, Some(by)) = (x.state, x.superseded_by) {
+                    alert.detail = format!(
+                        "{} v{} was not evaluated: v{by} took its place while {} was running.",
+                        alert.detail.trim_end(),
+                        h.to,
+                        x.schedule
+                    );
+                }
+            }
+            raised += crate::monitor::notify(state, alert).await as usize;
             rs.delete(vec![key]).await?;
         }
     }

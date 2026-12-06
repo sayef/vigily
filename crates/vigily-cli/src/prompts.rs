@@ -39,8 +39,8 @@ use vigily_api::prompt_drift::{
     Finding, PromptDrift, EMBEDDINGS_SECRET,
 };
 use vigily_api::prompts::{
-    NewPromptVersion, Prompt, PromptAction, PromptKind, PromptQuery, PromptVersion, PromptsQuery,
-    Template,
+    LinkedState, LinkedVersion, NewPromptVersion, Prompt, PromptAction, PromptKind, PromptQuery,
+    PromptVersion, PromptsQuery, Template,
 };
 
 use crate::explain;
@@ -364,7 +364,38 @@ async fn push(
     if !v.labels.is_empty() {
         writeln!(out, "Labels on v{}: {}.", v.version, v.labels.join(", "))?;
     }
+    if v.created == Some(true) || !v.labels.is_empty() {
+        write_linked(c, out, name, v.version).await?;
+    }
     Ok(ExitCode::SUCCESS)
+}
+
+/// What the linked schedules did for version `version`, when any is linked: started, pending,
+/// superseded, or nothing for the first version.
+async fn write_linked(c: &Client, out: &mut dyn Write, name: &str, version: u32) -> Result<()> {
+    let vs = c.prompt_versions(name).await.map_err(|e| explain(e, c))?;
+    if let Some(l) = vs
+        .versions
+        .iter()
+        .find(|x| x.version == version)
+        .and_then(|x| x.linked.as_ref())
+    {
+        writeln!(out, "Linked schedules ({}): {}", l.state.as_str(), l.note)?;
+    }
+    Ok(())
+}
+
+/// The LINKED column of `history`.
+fn linked_text(l: Option<&LinkedVersion>) -> String {
+    match l {
+        None => "-".into(),
+        Some(l) => match (l.state, l.superseded_by) {
+            (LinkedState::Superseded, Some(by)) => format!("superseded by v{by}"),
+            (LinkedState::FirstVersion, _) => "first version".into(),
+            (LinkedState::NotStarted, _) => "not started".into(),
+            (s, _) => s.as_str().into(),
+        },
+    }
 }
 
 async fn label_version(
@@ -406,6 +437,7 @@ async fn history(c: &Client, out: &mut dyn Write, name: &str) -> Result<ExitCode
         labels_text(p)
     )?;
     writeln!(out)?;
+    let any_linked = vs.versions.iter().any(|v| v.linked.is_some());
     let rows: Vec<Vec<String>> = vs
         .versions
         .iter()
@@ -414,7 +446,7 @@ async fn history(c: &Client, out: &mut dyn Write, name: &str) -> Result<ExitCode
             if v.version == p.latest_version {
                 labels.push("latest".into());
             }
-            vec![
+            let mut row = vec![
                 format!("v{}", v.version),
                 if labels.is_empty() {
                     "-".into()
@@ -425,17 +457,18 @@ async fn history(c: &Client, out: &mut dyn Write, name: &str) -> Result<ExitCode
                 v.author.clone().unwrap_or_else(|| "-".into()),
                 utc(v.created_at),
                 clip(v.commit_message.as_deref().unwrap_or(""), 60),
-            ]
+            ];
+            if any_linked {
+                row.insert(3, linked_text(v.linked.as_ref()));
+            }
+            row
         })
         .collect();
-    write!(
-        out,
-        "{}",
-        table(
-            &["VERSION", "LABELS", "LINES", "AUTHOR", "CREATED", "MESSAGE"],
-            &rows
-        )
-    )?;
+    let mut head = vec!["VERSION", "LABELS", "LINES", "AUTHOR", "CREATED", "MESSAGE"];
+    if any_linked {
+        head.insert(3, "LINKED");
+    }
+    write!(out, "{}", table(&head, &rows))?;
     let moves: Vec<Vec<String>> = c
         .prompt_events(name)
         .await

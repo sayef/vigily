@@ -537,7 +537,8 @@ struct RulesFile {
     /// The version the rules were read at; `set` refuses to save when they changed since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     version: Option<u64>,
-    #[serde(default)]
+    /// Left out when empty, so `[[rules]]` tables can be appended to the TOML file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     rules: Vec<RuleFile>,
 }
 
@@ -776,6 +777,20 @@ pub async fn rules(c: &Client, out: &mut dyn Write, action: &RulesAction) -> Res
                      # consecutive = 2 sends drift alerts only once two runs in a row drifted."
                 )?;
                 write!(out, "{}", toml::to_string(&file)?)?;
+                if file.rules.is_empty() {
+                    writeln!(
+                        out,
+                        "\n# No rules yet. Add them as [[rules]] tables, such as:\n\
+                         #\n\
+                         # [[rules]]\n\
+                         # name = \"Critical drift\"\n\
+                         # channels = [\"pager\"]\n\
+                         # stop = true\n\
+                         # [rules.match]\n\
+                         # kinds = [\"behaviour_drift\", \"data_drift\"]\n\
+                         # severities = [\"critical\"]"
+                    )?;
+                }
             }
             Ok(ExitCode::SUCCESS)
         }

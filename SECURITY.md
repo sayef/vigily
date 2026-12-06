@@ -31,6 +31,10 @@ advisory unless you prefer otherwise.
   come only from the server's configuration file; the API cannot create or change them, and only an
   `admin` token can start one now.
   Processes they leave behind are stopped when they exit or time out (see DESIGN.md for the limits).
+- Prompt pushes and label moves, from `ingest` tokens or connector imports, can start a schedule
+  linked to the prompt, but they cannot pile up runs: while the schedule is busy, a push only
+  queues the version in that schedule's pending slot, which holds at most one version per prompt
+  (a newer change replaces it). So pushes queue at most one pending run per linked schedule.
 - Command output (up to 64 KiB per stream) is kept for the newest runs and shown in the web app; it
   may contain secrets a command prints. With `--insecure-no-auth`, vigily warns at start that it
   serves without sign-in.

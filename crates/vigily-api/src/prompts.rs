@@ -484,6 +484,75 @@ pub struct PromptVersionSummary {
     /// The static drift level against the previous version, once computed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drift: Option<crate::prompt_drift::DriftLevel>,
+    /// What the prompt's linked schedules did for this version; absent when no schedule is linked
+    /// or the version was never a trigger (created, or a watched label moved to it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked: Option<LinkedVersion>,
+}
+
+/// What linked schedules did for a version, overall and per schedule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkedState {
+    /// Started for the version, with `VIGILY_PROMPT=name@N`.
+    Started,
+    /// The schedule was running when the version arrived; the version waits in the schedule's
+    /// pending slot and starts when that run ends.
+    Pending,
+    /// The version waited, and a later change took the slot before the schedule was free. It is
+    /// not evaluated by the schedule.
+    Superseded,
+    /// The prompt's first version: there is no earlier version to compare, so nothing starts.
+    FirstVersion,
+    /// Not started: the schedule is disabled or no longer configured.
+    NotStarted,
+}
+
+impl LinkedState {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            LinkedState::Started => "started",
+            LinkedState::Pending => "pending",
+            LinkedState::Superseded => "superseded",
+            LinkedState::FirstVersion => "first_version",
+            LinkedState::NotStarted => "not_started",
+        }
+    }
+}
+
+/// One linked schedule's part in [`LinkedVersion`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LinkedSchedule {
+    pub schedule: String,
+    /// `started`, `pending`, `superseded` or `not_started`.
+    pub state: LinkedState,
+    /// The schedule run started for the version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    /// The version that took the pending slot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<u32>,
+    /// When it entered this state (UTC microseconds).
+    pub at: i64,
+}
+
+/// What the linked schedules did for one version of a prompt.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LinkedVersion {
+    /// `pending` while any schedule waits; else `started` when any started; else `superseded`,
+    /// `first_version` or `not_started`.
+    pub state: LinkedState,
+    /// When the version first triggered its linked schedules (UTC microseconds).
+    pub at: i64,
+    #[serde(default)]
+    pub schedules: Vec<LinkedSchedule>,
+    /// With `superseded`: the newest version that took its place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<u32>,
+    /// One or more sentences that say what happened, such as "No earlier version to compare, so no
+    /// linked schedule started."
+    #[serde(default)]
+    pub note: String,
 }
 
 /// `GET prompts/{name}/versions`: the head and every version, newest first.

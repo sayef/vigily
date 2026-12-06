@@ -360,6 +360,24 @@ async fn rules_round_trip_through_toml_and_json_with_the_version_check() {
     assert!(out.starts_with("No routing rules."), "{out}");
     assert!(out.contains("default: ml-alerts, pager"), "{out}");
 
+    // With no rules, show writes a file that [[rules]] tables can be appended to.
+    let shown = ok(&c, &["rules", "show"], &[]).await;
+    assert!(!shown.contains("rules = []"), "{shown}");
+    let appended = dir.path().join("appended.toml");
+    std::fs::write(
+        &appended,
+        format!("{shown}\n[[rules]]\nname = \"Everything\"\nchannels = [\"pager\"]\n"),
+    )
+    .unwrap();
+    let out = ok(&c, &["rules", "set", appended.to_str().unwrap()], &[]).await;
+    assert_eq!(out, "Saved 1 rule (version 1).\n");
+    let shown = ok(&c, &["rules", "show"], &[]).await;
+    assert!(shown.contains("name = \"Everything\""), "{shown}");
+    let emptied = dir.path().join("emptied.toml");
+    std::fs::write(&emptied, "version = 1\n").unwrap();
+    let out = ok(&c, &["rules", "set", emptied.to_str().unwrap()], &[]).await;
+    assert_eq!(out, "Saved 0 rules (version 2).\n");
+
     let rules = r#"
 [[rules]]
 name = "Critical drift"
@@ -383,7 +401,7 @@ experiment = "sandbox-*"
     assert!(e.contains("rule 2"), "{e}");
     std::fs::write(&file, rules.replace("STOP", "stop = true")).unwrap();
     let out = ok(&c, &["rules", "set", file.to_str().unwrap()], &[]).await;
-    assert_eq!(out, "Saved 2 rules (version 1).\n");
+    assert_eq!(out, "Saved 2 rules (version 3).\n");
 
     let out = ok(&c, &["rules", "list"], &[]).await;
     assert!(out.contains("Critical drift"), "{out}");
@@ -391,22 +409,22 @@ experiment = "sandbox-*"
         out.contains("behaviour_drift|data_drift, critical, experiment intents*"),
         "{out}"
     );
-    assert!(out.contains("Version 1, saved by local"), "{out}");
+    assert!(out.contains("Version 3, saved by local"), "{out}");
 
     // show writes a file set takes back unchanged (channel names, the version).
     let shown = ok(&c, &["rules", "show"], &[]).await;
-    assert!(shown.contains("version = 1"), "{shown}");
+    assert!(shown.contains("version = 3"), "{shown}");
     assert!(shown.contains("channels = [\"pager\"]"), "{shown}");
     let again = dir.path().join("again.toml");
     std::fs::write(&again, &shown).unwrap();
     let out = ok(&c, &["rules", "set", again.to_str().unwrap()], &[]).await;
-    assert_eq!(out, "Saved 2 rules (version 2).\n");
+    assert_eq!(out, "Saved 2 rules (version 4).\n");
 
     // The same file again is stale now: nothing is saved.
     let e = err(&c, &["rules", "set", again.to_str().unwrap()], &[]).await;
-    assert!(e.contains("changed since version 1"), "{e}");
+    assert!(e.contains("changed since version 3"), "{e}");
     assert!(e.contains("vigily rules show"), "{e}");
-    assert_eq!(c.rules().await.unwrap().version, 2);
+    assert_eq!(c.rules().await.unwrap().version, 4);
 
     // JSON works the same way; without a version, the current one is used.
     let json = ok(&c, &["rules", "show", "--json"], &[]).await;
@@ -417,7 +435,7 @@ experiment = "sandbox-*"
     let jf = dir.path().join("rules.json");
     std::fs::write(&jf, v.to_string()).unwrap();
     let out = ok(&c, &["rules", "set", jf.to_str().unwrap()], &[]).await;
-    assert_eq!(out, "Saved 1 rule (version 3).\n");
+    assert_eq!(out, "Saved 1 rule (version 5).\n");
 
     // Unknown channels and misspelt keys are refused before sending.
     std::fs::write(&jf, r#"{"rules": [{"channels": ["nobody"]}]}"#).unwrap();
