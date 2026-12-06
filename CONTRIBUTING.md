@@ -158,8 +158,11 @@ wheels carry its PEP 440 form (`0.1.0-beta.1` is `0.1.0b1`).
 - **The first beta.** There is no tag yet, so the first release pull request releases the version
   in `Cargo.toml` as it is (`0.1.0-beta.1` today). To release it as another version, such as
   a later beta, set that version in the release pull request (see 0.1.0 below).
-- **The next beta.** From a pre-release, release-plz bumps the last number (`0.1.0-beta.1` to
-  `0.1.0-beta.2`); merging the release pull request cuts it.
+- **The next beta.** release-plz matches only tags without a suffix (`vX.Y.Z`), so it does not see
+  `v0.1.0-beta.2` and never bumps a beta on its own. I set the next one by hand, as for 0.1.0 below
+  (`version` in `[workspace.package]` and the `vigily-*` entries of `[workspace.dependencies]`,
+  then `cargo update -w`). The release pull request that follows releases that version, and
+  merging it cuts it.
 - **0.1.0.** release-plz never leaves a pre-release on its own, so I set the version explicitly:
   `version = "0.1.0"` in `[workspace.package]` and in the `vigily-*` entries of
   `[workspace.dependencies]` (or `release-plz set-version`), then `cargo update -w`, either in the
