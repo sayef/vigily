@@ -6,6 +6,8 @@ All notable changes to vigily are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0-beta.4](https://github.com/sayef/vigily/releases/tag/v0.1.0-beta.4) - 2026-12-06
+
 ### Added
 
 - The web app's prompt page shows what linked schedules did for each version: started, pending,
