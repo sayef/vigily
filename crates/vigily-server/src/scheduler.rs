@@ -209,7 +209,10 @@ async fn run_schedule(state: Arc<AppState>, cfg: ScheduleConfig) {
         tokio::time::sleep(std::time::Duration::from_micros(wait)).await;
         last = next;
         save_last_fire(&state, &cfg.name, next).await;
-        if running.load(Ordering::Acquire) {
+        // A run started by hand or for a prompt version counts too, its retry delays included.
+        let busy =
+            running.load(Ordering::Acquire) || is_busy(&state, &cfg.name).await.unwrap_or(false);
+        if busy {
             let r = ScheduleRun {
                 id: format!("{:020}-0", now_micros()),
                 schedule: cfg.name.clone(),

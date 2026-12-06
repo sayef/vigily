@@ -13,6 +13,8 @@ All notable changes to vigily are documented here. The format follows
   attempt 1 failed (run ID) and attempt 2 starts at TIME UTC; start it again once that run ends".
   Before, only an attempt recorded as running counted, so a start in the retry delay overlapped
   the run.
+- A cron fire is skipped as an overlap while a run started by hand or for a prompt version is in
+  progress. Before, the scheduler only saw its own runs and could start a second one alongside.
 
 ## [0.1.0-beta.3](https://github.com/sayef/vigily/releases/tag/v0.1.0-beta.3) - 2026-12-06
 
