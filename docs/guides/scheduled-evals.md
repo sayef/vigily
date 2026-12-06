@@ -84,7 +84,8 @@ Scheduled commands are code execution on the server, so vigily keeps the rules s
 - **Commands come only from the configuration file**, written by whoever operates the server. The
   API and the web app can read schedules and their output but cannot create or change them.
   Starting a configured schedule by hand (`vigily schedules run`, `POST
-  /api/v1/schedules/{name}/run`) needs an admin token.
+  /api/v1/schedules/{name}/run`) needs an admin token. A schedule linked to a prompt also starts when a version
+  of that prompt is pushed (with an `ingest` token) or imported, with the same command.
 - **Commands run as the user that runs vigily**, with its permissions and environment plus the
   schedule's `env`. Run vigily as a dedicated, unprivileged user, and give that user only the
   credentials the evaluations need.

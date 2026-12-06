@@ -25,11 +25,17 @@ advisory unless you prefer otherwise.
   origin. Put TLS in front of a server-mode engine.
 - With the `admin` scope the API can change a run's name, experiment, notes, tags and archived flag,
   add human labels to eval results, set drift baselines, acknowledge alerts, manage notification
-  channels, rules and secrets, and delete runs, traces and channels (`purge` then erases deleted data
-  from storage). `read` tokens cannot change anything; `ingest` tokens can only log new data.
+  channels, rules and secrets, manage Langfuse connectors and the prompt settings (which name the
+  embeddings provider), and delete runs, traces, channels and prompts (`purge` then erases deleted
+  data from storage). `read` tokens cannot change anything; `ingest` tokens can log new data, push
+  prompt versions and move prompt labels, which may start the schedules linked to a prompt but never
+  changes what they run.
 - Scheduled commands run as the user that runs vigily, with its permissions and environment. They
   come only from the server's configuration file; the API cannot create or change them, and only an
-  `admin` token can start one now.
+  `admin` token can start one now. A schedule linked to a prompt also starts once per new version
+  or watched label move of that prompt, so whoever can push it (an `ingest` token) or edit it in a
+  connected Langfuse project can start that schedule; its command and environment stay the
+  configuration's, with `VIGILY_PROMPT` naming the version.
   Processes they leave behind are stopped when they exit or time out (see DESIGN.md for the limits).
 - Command output (up to 64 KiB per stream) is kept for the newest runs and shown in the web app; it
   may contain secrets a command prints. With `--insecure-no-auth`, vigily warns at start that it
@@ -51,7 +57,8 @@ advisory unless you prefer otherwise.
   output) or read from the engine's environment, and only an `admin` token can set them. The key
   travels only to the connector's host, over HTTP Basic authentication; sync errors name the
   host's scheme, host and port, never a path or the key. In server mode the host passes the same
-  internal-address check as webhooks. The webhook route takes no token, so it trusts a call only
+  internal-address check as webhooks: it is resolved, every address is checked, requests go to the
+  checked addresses only, and redirects are not followed. The webhook route takes no token, so it trusts a call only
   when `x-langfuse-signature` carries an HMAC-SHA256 of the timestamp and raw body under the
   connector's webhook secret, compared in constant time, with a timestamp within five minutes; it
   refuses everything when no secret is stored. Event ids are kept for 24 hours and a repeated one
@@ -59,6 +66,12 @@ advisory unless you prefer otherwise.
   Langfuse API, so a replayed or forged-but-signed event cannot plant content. Imported prompts are
   read-only in vigily. Langfuse prompts may be confidential: they are stored in the repository like
   prompts pushed to vigily, and alert messages never include template text.
+- A connector can also import the generations that used its prompts, and their scores; both are off
+  by default. Imported traces pass the same ingest as traces sent to vigily, including the payload
+  policy of the project the connector names (else the strictest configured policy), and their
+  inputs and outputs are not even requested from Langfuse unless the connector's `payloads` import
+  is on. Categorical scores in `metadata` mode keep only identifier-like values. Imported traces are
+  deleted and erased like any other.
 - Prompts leave the server only through a configured embeddings provider. The semantic prompt
   check is off by default (`embeddings.provider = "none"`); until an `admin` token names a provider,
   its address and a model in the prompt settings, no prompt text is sent anywhere. With one, the
