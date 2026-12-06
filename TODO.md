@@ -17,9 +17,8 @@ Next, roughly in order.
 
 - Datasets: edit items in the web app, split into subsets, sample for quick runs.
 - More built-in evaluators (BLEU/ROUGE, embedding similarity) behind optional dependencies.
-- Drift: per-segment analysis (by item metadata such as language), seasonal baselines, and a trend
-  test (CUSUM) for slow drift that stays below `min_effect` from run to run.
-- Alert routing rules, quiet hours, and notifications by e-mail.
+- Drift: seasonal baselines.
+- Quiet hours for alert routing rules.
 - A signed (hash-chained) audit log of label and baseline changes.
 
 ## Tracing
@@ -45,4 +44,5 @@ Next, roughly in order.
 
 ## Project
 
-- Publish to crates.io and PyPI once kv0 publishes.
+- Publish the crates on crates.io once they package the embedded web app (PyPI, release archives
+  and the container image already ship every release).
