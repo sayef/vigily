@@ -981,6 +981,18 @@ export interface PromptVersionSummary {
   upstream_deleted?: boolean;
   /** The static level against the previous version. */
   drift?: DriftLevel;
+  /** What the prompt's linked schedules did for this version. */
+  linked?: LinkedVersion;
+}
+
+export type LinkedState = "started" | "pending" | "superseded" | "first_version" | "not_started";
+
+export interface LinkedVersion {
+  state: LinkedState;
+  at: number;
+  schedules: { schedule: string; state: LinkedState; run?: string; superseded_by?: number; at: number }[];
+  superseded_by?: number;
+  note: string;
 }
 
 export interface PromptEvent {

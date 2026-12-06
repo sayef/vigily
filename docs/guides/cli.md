@@ -269,7 +269,11 @@ When the file's content equals the newest version, `push` says so and makes no v
 still move to it. `show` prints the version labelled `production` (else the newest), with its
 model, parameters, variables, author and template; `--label latest` is the newest version.
 `label` moves a label and says where it pointed before. `history` lists the versions newest first
-with their labels and the template lines each added and removed, then the label moves. Pushing and
+with their labels and the template lines each added and removed, then the label moves. For a
+prompt with [linked schedules](scheduled-evals.md#schedules-that-evaluate-a-prompt), `push` adds
+what they did for the version, such as `Linked schedules (first_version): No earlier version to
+compare, so no linked schedule started.`, and `history` adds a LINKED column (`started`,
+`pending`, `superseded by v4`, `first version` or `not started`). Pushing and
 labelling need a token with `ingest`; reading needs `read`. A push may start the repository's
 engine, like `vigily schedules`; the other commands need an existing repository.
 

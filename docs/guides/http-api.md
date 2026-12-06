@@ -138,7 +138,7 @@ newest version and cannot be set. The `vigily prompts` commands use these routes
 | `GET /api/v1/prompts?folder=&tag=&source=&q=` | read | `{prompts, links}`: each prompt `{name, kind, latest_version, labels, tags, source, connector?, created_at, updated_at, drift?}`, by name; `links` maps a listed name to `{eval_runs, runs, suites, traces}` over its versions (names without links are left out) |
 | `POST /api/v1/prompts` | ingest | `{name, template, kind?, model?, params?, config?, commit_message?, labels?, tags?}` → 201 with the new version, or 200 with the newest version when the content is the same (`created: false`) |
 | `GET /api/v1/prompts/{name}?version=&label=` | read | one version; neither parameter means `production` when it is set, else the newest version |
-| `GET /api/v1/prompts/{name}/versions` | read | `{prompt, versions}`: the head and each version's `{version, labels, model?, commit_message?, author?, created_at, content_hash, changes?, drift?}`, newest first |
+| `GET /api/v1/prompts/{name}/versions` | read | `{prompt, versions}`: the head and each version's `{version, labels, model?, commit_message?, author?, created_at, content_hash, changes?, drift?, linked?}`, newest first; `linked` is what the [linked schedules](#prompt-drift) did for it |
 | `GET /api/v1/prompts/{name}/events` | read | `{name, events}`: each `{at, principal, action, version, label?, previous?}`, newest first |
 | `GET /api/v1/prompts/{name}/links?version=` | read | `{name, versions, suites, runs}`: per version `{version, eval_runs, runs, traces}` (newest first, only versions with a link), the prompt suites, and every linked run `{run_id, name, kind, experiment?, created_at, status, version}`, newest first |
 | `PUT /api/v1/prompts/{name}/labels/{label}` | ingest | `{version}` → the head with the label moved |
@@ -351,6 +351,25 @@ whose configuration names it (`prompt = "..."`) start once per version with
 `VIGILY_PROMPT=name@N` when version N is created or a watched label moves to it. While they run,
 the static alert waits; a behavioural verdict on the version that arrives first drops it, and runs
 that end without one (or a day passing) send it.
+
+The first version has no earlier version to compare and starts nothing. A schedule that is busy
+gets the version in its pending slot (one per schedule and prompt) and starts it when its run
+ends; a later change takes the slot, and the version it held is superseded. A superseded version's
+held alert goes out at the next drift tick, ending with a line that names the version that took
+its place. Each version records what happened as `linked` in `GET .../versions`:
+
+```json
+{"state": "superseded", "at": 1796524595000000, "superseded_by": 4,
+ "schedules": [{"schedule": "support-answer-evals", "state": "superseded", "superseded_by": 4,
+                "at": 1796524597000000}],
+ "note": "support-answer-evals did not run for this version: v4 took its place while support-answer-evals was running."}
+```
+
+`state` is `started` (`schedules[].run` is the schedule run), `pending`, `superseded`,
+`first_version` (the note says "No earlier version to compare, so no linked schedule started.") or
+`not_started` (the schedule is disabled or no longer configured). Overall, `pending` wins while any
+schedule waits, then `started`. A watched label moved to a superseded version queues it again.
+Pending slots are stored, so they survive a restart of the engine.
 
 **Settings.**
 

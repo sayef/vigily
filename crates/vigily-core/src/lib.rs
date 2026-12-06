@@ -28,6 +28,7 @@ pub mod memory;
 pub mod model;
 pub mod prompt_behaviour;
 pub mod prompt_drift;
+pub mod prompt_linked;
 pub mod prompts;
 pub mod query;
 pub mod records;
