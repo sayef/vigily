@@ -6,6 +6,7 @@
 //! the foreground. The commands are functions taking a client and the streams to write to, so
 //! tests run them against an engine in the same process.
 
+pub mod connectors;
 pub mod notify;
 pub mod prompts;
 pub mod render;
@@ -137,6 +138,11 @@ pub enum Command {
     Prompts {
         #[command(subcommand)]
         action: prompts::PromptsAction,
+    },
+    /// Connectors that import prompts from Langfuse: add, show, sync, status, remove.
+    Connectors {
+        #[command(subcommand)]
+        action: connectors::ConnectorsAction,
     },
 }
 
@@ -346,6 +352,15 @@ pub async fn run(cli: Cli) -> Result<ExitCode> {
         Command::Rules { action } => notify::rules(&c, out, action).await,
         Command::Secrets { action } => notify::secrets(&c, out, action).await,
         Command::Prompts { action } => prompts::prompts(&c, out, action).await,
+        Command::Connectors { action } => {
+            let stdin = match action {
+                connectors::ConnectorsAction::Add { secrets, .. }
+                | connectors::ConnectorsAction::Edit { secrets, .. } => secrets.stdin,
+                _ => false,
+            };
+            let mut read = notify::secret_reader(stdin);
+            connectors::connectors(&c, out, action, &mut read).await
+        }
     };
     code
 }

@@ -1366,6 +1366,8 @@ mod tests {
             changes: None,
             labels: Vec::new(),
             created: None,
+            resolved: None,
+            upstream_deleted: false,
         }
     }
 
@@ -1415,6 +1417,7 @@ mod tests {
             connector: None,
             created_at: 0,
             updated_at: 0,
+            upstream_deleted: vec![],
             drift: None,
         };
         let watched = vec!["production".to_string()];

@@ -18,6 +18,7 @@ vigily channels           list, add, edit, remove or test notification channels
 vigily rules              list, show or set the alert routing rules
 vigily secrets status     the encryption key and the state of every secret
 vigily prompts            list, push, show, label, diff prompt versions; history, calibration
+vigily connectors         list, add, edit, show, sync, status or remove Langfuse connectors
 ```
 
 `vigily` is a client: every command but `up` talks to the engine that serves the repository over
@@ -291,6 +292,32 @@ vigily prompts diff support/answer || [ $? -lt 4 ]   # fail the job on a major c
 `calibrate` lists the token distance and text level of every step of the prompt's history, the
 quantiles of the distances that changed the text, and the thresholds in force, so they can be set
 from how the team edits (per prompt, in `PUT /api/v1/prompts/settings`).
+
+## vigily connectors
+
+```bash
+vigily connectors add team --public-key pk-lf-... [--host https://cloud.langfuse.com] \
+    [--interval 5m] [--resolve true] [--prompt 'support/*'] [--webhook-secret] [--stdin]
+vigily connectors list
+vigily connectors show team
+vigily connectors sync team
+vigily connectors status [team] [--conflicts] [-n 20]
+vigily connectors edit team [--secret-key] [--webhook-secret | --remove-webhook-secret] \
+    [--interval 10m] [--enable | --disable]
+vigily connectors remove team [--delete-prompts]
+```
+
+Connectors import prompts from a Langfuse project ([Connectors](http-api.md#connectors) describes
+the sync). `add` asks for the project's secret key without echo, and for a webhook secret with
+`--webhook-secret`; `--stdin` reads them from standard input instead, one line each, and
+`--env secret_key=LANGFUSE_SECRET_KEY` lets the engine read the key from its own environment.
+There is no flag that takes a secret value. Imported prompts are named `langfuse/team/<name>` and
+are read-only. `sync` runs a sync now and prints its counts; it exits 1 when the sync fails.
+`show` prints the settings, each secret's state (never its value), the webhook path to give
+Langfuse, and the sync status. `status` prints the status and the newest log entries of one
+connector or all of them (`--conflicts` shows what could not be imported), and exits 1 when one is
+failing. `remove` keeps the imported prompts unless `--delete-prompts` is given. Every command but
+`list`, `show` and `status` needs an `admin` token.
 
 ## vigily optimize
 

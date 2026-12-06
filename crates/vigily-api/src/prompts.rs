@@ -292,6 +292,10 @@ pub struct Prompt {
     pub created_at: i64,
     /// UTC microseconds of the last new version or label move.
     pub updated_at: i64,
+    /// Imported prompts: versions deleted at the source, in order. vigily keeps them for
+    /// history; no label points at them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub upstream_deleted: Vec<u32>,
     /// The last drift verdict: the highest of the pairs checked at the last new version or move
     /// of a watched label (answers only; never stored with the head).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -361,6 +365,11 @@ pub struct PromptVersion {
     pub source: PromptSource,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upstream: Option<Upstream>,
+    /// Imported versions with prompt references: the template with the references inlined, as
+    /// the source resolves it, when the connector stores it (`resolve`) and it differs from
+    /// `template`. `template` is always the text as its author wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved: Option<Template>,
     /// BLAKE3 (first 32 hex digits) of the canonical template (Unicode NFC), model, params and
     /// config. Labels and tags are not part of it.
     pub content_hash: String,
@@ -374,6 +383,9 @@ pub struct PromptVersion {
     /// the newest version's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created: Option<bool>,
+    /// Imported versions deleted at the source (answers only; never stored).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub upstream_deleted: bool,
 }
 
 /// `POST prompts`: a version to push.
@@ -450,6 +462,9 @@ pub struct PromptVersionSummary {
     pub content_hash: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changes: Option<LineChanges>,
+    /// Imported versions deleted at the source.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub upstream_deleted: bool,
     /// The static drift level against the previous version, once computed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drift: Option<crate::prompt_drift::DriftLevel>,

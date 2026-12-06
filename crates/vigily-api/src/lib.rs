@@ -24,6 +24,7 @@
 //!   changes to them; the template variable parser.
 //! - [`prompt_drift`]: the static and behavioural verdicts on a change of prompt version, the
 //!   side-by-side diff and the drift settings.
+//! - [`connectors`]: sources vigily imports from (Langfuse prompts), their sync status and log.
 //! - [`ingest`]: the batches of operations a client writes runs with, and their reports.
 //! - [`local`]: where an engine on this machine writes down its address and token; with the
 //!   `client` feature, finding or starting it (`local::resolve`).
@@ -37,6 +38,7 @@ pub mod catalog;
 pub mod chart;
 #[cfg(feature = "client")]
 pub mod client;
+pub mod connectors;
 pub mod drift;
 pub mod evals;
 pub mod ingest;
@@ -83,6 +85,8 @@ pub mod code {
     pub const SECRET_KEY_MISSING: &str = "secret_key_missing";
     /// A push or label move on a prompt imported by a connector, which only its source changes.
     pub const PROMPT_IMPORTED: &str = "prompt_imported";
+    /// A connector webhook whose signature is missing, malformed, wrong or too old.
+    pub const BAD_SIGNATURE: &str = "bad_signature";
 }
 
 /// Every failed `/api/v1` request: `{"error": {"code", "message", "position"?}}`.

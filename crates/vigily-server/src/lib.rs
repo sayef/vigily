@@ -13,7 +13,7 @@
 //! | `POST /api/v1/chart`      | One metric for many runs, aligned and downsampled for a chart |
 //!
 //! Evaluations are served by [`evals_api`], traces by [`traces_api`], the prompt registry by
-//! [`prompts_api`]. Errors answer
+//! [`prompts_api`], connectors (Langfuse imports) by [`connectors`]. Errors answer
 //! `{"error": {"code", "message", "position"?}}` ([`vigily_api::ErrorBody`]).
 //!
 //! Every route is also served at its old path under `/api/` (without `v1`), with a `Deprecation`
@@ -28,9 +28,11 @@ pub mod audit;
 pub mod auth;
 pub mod channels;
 pub mod config;
+pub mod connectors;
 pub mod delivery;
 pub mod engine;
 pub mod evals_api;
+pub mod langfuse;
 pub mod monitor;
 pub mod prompt_watch;
 pub mod prompts_api;
@@ -115,6 +117,10 @@ pub struct AppState {
     pub(crate) rules_lock: tokio::sync::Mutex<()>,
     /// Serialises changes to the prompt registry (read the head, write versions and the head).
     pub(crate) prompts_lock: tokio::sync::Mutex<()>,
+    /// One lock per connector, so its syncs (polling, manual, webhooks) never overlap.
+    pub(crate) connector_syncs: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Retries and timeouts of connector syncs.
+    pub connector_options: connectors::ConnectorOptions,
     /// The engine's address once it listens (`http://127.0.0.1:7600`), for scheduled commands.
     pub url: parking_lot::RwLock<Option<String>>,
     /// Wakes the background catalog refresh early (after a write).
@@ -143,6 +149,8 @@ pub struct EngineOptions {
     pub delivery: delivery::DeliveryOptions,
     /// The address people reach the web app at (`--public-url`), for links in notifications.
     pub public_url: Option<String>,
+    /// Retries and timeouts of connector syncs, and how often due connectors are looked for.
+    pub connectors: connectors::ConnectorOptions,
 }
 
 impl AppState {
@@ -190,6 +198,8 @@ impl AppState {
             notifier: delivery::Notifier::new(opts.delivery),
             rules_lock: tokio::sync::Mutex::new(()),
             prompts_lock: tokio::sync::Mutex::new(()),
+            connector_syncs: Mutex::new(HashMap::new()),
+            connector_options: opts.connectors,
             public_url: opts.public_url.map(|u| u.trim_end_matches('/').to_string()),
             url: parking_lot::RwLock::new(None),
             refresh_now: tokio::sync::Notify::new(),
@@ -381,6 +391,7 @@ fn v1_only(state: &Arc<AppState>) -> Scoped {
         .merge(rules::routes())
         .merge(audit::routes())
         .merge(prompts_api::routes())
+        .merge(connectors::routes())
 }
 
 /// The route groups this engine serves (`GET /api/v1/info`).
@@ -402,6 +413,7 @@ pub const CAPABILITIES: &[&str] = &[
     "audit",
     "notifications",
     "prompts",
+    "connectors",
 ];
 
 async fn info(State(s): State<Arc<AppState>>) -> Json<Info> {
@@ -669,6 +681,7 @@ pub async fn serve(
     scheduler::start(state.clone());
     monitor::start(state.clone());
     delivery::start(state.clone());
+    connectors::start(state.clone());
     let bg = state.clone();
     background.push(tokio::spawn(async move {
         let mut last_commit = tokio::time::Instant::now();

@@ -21,6 +21,7 @@ export const ALERT_KINDS: [AlertKind, string][] = [
   ["data_drift", "Input drift"],
   ["schedule_failed", "Schedule failed"],
   ["prompt_drift", "Prompt change"],
+  ["connector_failed", "Connector failed"],
 ];
 const SEVERITIES: [Severity, string][] = [
   ["warning", "Warning"],

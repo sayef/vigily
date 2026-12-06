@@ -21,8 +21,9 @@
 //! Names hold `/` for folders; in a path, send it as `%2F` (`prompts/support%2Fanswer`). Prompts
 //! imported by a connector answer 409 `prompt_imported` to pushes and label changes. Every new
 //! version, label change and deletion is also written to the audit trail (`prompt.created`,
-//! `prompt.labelled`, `prompt.unlabelled`, `prompt.deleted`). A new version or a move of a watched
-//! label is checked for drift ([`crate::prompt_watch`]) once it is stored.
+//! `prompt.labelled`, `prompt.unlabelled`, `prompt.deleted`, and `prompt.upstream_deleted` for an
+//! imported version deleted at its source). A new version or a move of a watched label is checked
+//! for drift ([`crate::prompt_watch`]) once it is stored.
 
 use std::sync::Arc;
 
@@ -104,7 +105,7 @@ fn writable(p: Option<&Prompt>) -> Result<(), ApiError> {
 }
 
 /// The audit entry of a prompt event.
-async fn audit(s: &AppState, name: &str, e: &PromptEvent) {
+pub(crate) async fn audit(s: &AppState, name: &str, e: &PromptEvent) {
     let (action, target) = match (e.action, &e.label) {
         (PromptAction::Created, _) => ("prompt.created", format!("{name}@{}", e.version)),
         (PromptAction::Labelled, Some(l)) => {
@@ -113,6 +114,7 @@ async fn audit(s: &AppState, name: &str, e: &PromptEvent) {
         (PromptAction::Unlabelled, Some(l)) => {
             ("prompt.unlabelled", format!("{name}@{} {l}", e.version))
         }
+        (PromptAction::Deleted, _) => ("prompt.upstream_deleted", format!("{name}@{}", e.version)),
         _ => return,
     };
     crate::audit::record(&*s.records, &e.principal, action, &target).await;

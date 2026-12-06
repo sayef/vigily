@@ -587,11 +587,12 @@ impl MatchFile {
 }
 
 /// The alert kinds a rules file may name.
-const KINDS: [AlertKind; 4] = [
+const KINDS: [AlertKind; 5] = [
     AlertKind::BehaviourDrift,
     AlertKind::DataDrift,
     AlertKind::ScheduleFailed,
     AlertKind::PromptDrift,
+    AlertKind::ConnectorFailed,
 ];
 
 /// The kinds of a rules file, refusing names this command line does not know.
@@ -769,9 +770,9 @@ pub async fn rules(c: &Client, out: &mut dyn Write, action: &RulesAction) -> Res
                     out,
                     "# vigily routing rules, in order. Alerts no rule stops also go to the channels\n\
                      # marked default. Change this file and apply it with: vigily rules set FILE\n\
-                     # Kinds: behaviour_drift, data_drift, schedule_failed, prompt_drift. Severities:\n\
-                     # warning, critical. experiment, suite, schedule and prompt are globs (* any\n\
-                     # characters, ? one).\n\
+                     # Kinds: behaviour_drift, data_drift, schedule_failed, prompt_drift,\n\
+                     # connector_failed. Severities: warning, critical. experiment, suite, schedule\n\
+                     # and prompt are globs (* any characters, ? one).\n\
                      # consecutive = 2 sends drift alerts only once two runs in a row drifted."
                 )?;
                 write!(out, "{}", toml::to_string(&file)?)?;
@@ -851,11 +852,13 @@ fn parse_rules(file: &str, text: &str) -> Result<RulesFile> {
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("json"))
         || (file == "-" && text.trim_start().starts_with('{'));
-    if json {
-        serde_json::from_str(text).with_context(|| format!("{file} is not a valid rules file"))
+    let rules: RulesFile = if json {
+        serde_json::from_str(text).with_context(|| format!("{file} is not a valid rules file"))?
     } else {
-        toml::from_str(text).with_context(|| format!("{file} is not a valid rules file"))
-    }
+        toml::from_str(text).with_context(|| format!("{file} is not a valid rules file"))?
+    };
+    // Kinds are read as names and checked by `parse_kinds`, which refuses unknown ones.
+    Ok(rules)
 }
 
 // ---------------------------------------------------------------------------------------------

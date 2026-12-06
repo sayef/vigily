@@ -1,0 +1,26 @@
+{
+  "entries": [
+    {
+      "at": 1796500301000000,
+      "level": "warning",
+      "kind": "conflict",
+      "prompt": "support/answer",
+      "version": 2,
+      "message": "version 2 changed at the source (content 6d1f0a2c9b8e7d6c5b4a39281706f5e4, stored 0a1b2c3d4e5f60718293a4b5c6d7e8f9); vigily keeps the version it stored first"
+    },
+    {
+      "at": 1796500300450000,
+      "level": "info",
+      "kind": "sync",
+      "message": "incremental sync: 2 prompts listed, 1 new versions, 1 label changes, 0 versions deleted upstream, 1 new conflicts"
+    },
+    {
+      "at": 1796500200000000,
+      "level": "info",
+      "kind": "webhook",
+      "prompt": "support/answer",
+      "version": 3,
+      "message": "webhook prompt-version created: syncing this prompt"
+    }
+  ]
+}

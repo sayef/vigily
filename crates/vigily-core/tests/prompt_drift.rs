@@ -39,6 +39,8 @@ fn version(n: u32, v: &Value) -> PromptVersion {
         changes: None,
         labels: Vec::new(),
         created: None,
+        resolved: None,
+        upstream_deleted: false,
     }
 }
 

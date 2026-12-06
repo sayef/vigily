@@ -15,9 +15,9 @@ use vigily_api::prompt_drift::{BehaviourVerdict, DriftLevel};
 #[derive(Clone, Debug, PartialEq)]
 pub struct Message {
     pub alert_id: String,
-    /// `behaviour_drift`, `data_drift`, `schedule_failed`, or `test`.
+    /// `behaviour_drift`, `data_drift`, `schedule_failed`, `connector_failed`, or `test`.
     pub kind: String,
-    /// `Evaluation regression`, `Data drift`, `Schedule failed`, `Test`.
+    /// `Evaluation regression`, `Data drift`, `Schedule failed`, `Connector failed`, `Test`.
     pub kind_label: String,
     /// `warning` or `critical`.
     pub severity: String,
@@ -81,6 +81,7 @@ fn kind_name(k: AlertKind) -> &'static str {
         AlertKind::DataDrift => "data_drift",
         AlertKind::ScheduleFailed => "schedule_failed",
         AlertKind::PromptDrift => "prompt_drift",
+        AlertKind::ConnectorFailed => "connector_failed",
         AlertKind::Unknown => "unknown",
     }
 }
@@ -91,6 +92,7 @@ fn kind_label(k: AlertKind) -> &'static str {
         AlertKind::DataDrift => "Data drift",
         AlertKind::ScheduleFailed => "Schedule failed",
         AlertKind::PromptDrift => "Prompt change",
+        AlertKind::ConnectorFailed => "Connector failed",
         AlertKind::Unknown => "Alert",
     }
 }
