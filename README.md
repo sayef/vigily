@@ -43,6 +43,10 @@ jobs together, on storage you already have:
 - **Drift you can trust.** Paired tests on matched items with effect sizes and the items that
   regressed, against a baseline that never absorbs a regression; input drift by PSI and
   Jensen–Shannon divergence. Every verdict shows its evidence.
+- **Prompts with a verdict on every change.** A prompt registry with versions and labels, pushed
+  from Python, the command line or imported from Langfuse. Each change is graded by structure, text,
+  parameters and (optionally) meaning, and compared on the evaluations and production traces of
+  both versions, so you see whether it made things worse, not only how much it changed.
 - **LLM traces with tokens and cost.** `vigily.trace(...)` records nested spans (also over OTLP/HTTP
   JSON), prices model calls from your own price table, and stores prompts truncated, in full or not
   at all, per project.
@@ -210,7 +214,9 @@ The documentation is a mkdocs-material site in [`docs/`](docs); build it with
 - [Getting started](docs/getting-started.md) and [concepts](docs/concepts.md)
 - Guides: [Python SDK](docs/guides/python-sdk.md), [command line](docs/guides/cli.md),
   [configuration](docs/guides/configuration.md), [scheduled evaluations and security](docs/guides/scheduled-evals.md),
-  [drift methods](docs/guides/drift.md), [LLM tracing](docs/guides/tracing.md), [self-hosting and storage](docs/guides/storage.md),
+  [drift methods](docs/guides/drift.md), [prompts](docs/guides/prompts.md),
+  [connecting Langfuse](docs/guides/langfuse.md), [alert notifications](docs/guides/notifications.md),
+  [LLM tracing](docs/guides/tracing.md), [self-hosting and storage](docs/guides/storage.md),
   [the audit trail](docs/guides/audit-trail.md)
 - Design: [brand](brand/DESIGN.md), [architecture](docs/architecture.md), [decisions](DESIGN.md)
 - [FAQ](docs/faq.md)

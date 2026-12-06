@@ -174,6 +174,9 @@ after 30 minutes without use); `vigily open` in the same directory opens the web
 
 ## Next
 
-- [Concepts](concepts.md): runs, metrics, datasets, evaluations, schedules, drift and alerts.
+- [Concepts](concepts.md): runs, metrics, datasets, evaluations, schedules, drift, prompts, alerts
+  and traces.
 - [Python SDK](guides/python-sdk.md) and [command line](guides/cli.md).
 - [Scheduled evaluations](guides/scheduled-evals.md), once you want vigily to keep watch overnight.
+- [Prompts](guides/prompts.md), to version prompts and see whether a change made your evaluations
+  worse.

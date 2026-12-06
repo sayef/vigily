@@ -150,7 +150,7 @@ vigily.prompts.label("support/answer", 8, "production")
 ```
 
 The [prompt registry](http-api.md#prompts) keeps immutable versions of each prompt and labels
-that move between them. A `text` prompt's template is a string; a `chat` prompt's is a list of
+that move between them ([Prompts](prompts.md) walks through it end to end). A `text` prompt's template is a string; a `chat` prompt's is a list of
 messages and placeholders. `compile(**values)` (also `format`) fills in every `{{variable}}` and
 returns a string or a list of messages; each placeholder takes a list of messages, and a missing
 value raises `ValueError` naming it. `vigily.prompts.variables(template)` lists a template's
