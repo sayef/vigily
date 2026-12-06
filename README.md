@@ -191,6 +191,10 @@ evaluate(
     <td><img src="docs/assets/screenshots/drift-desktop-light.png" alt="Drift suites with their verdicts against the baseline"></td>
     <td><img src="docs/assets/screenshots/alerts-desktop-dark.png" alt="Alerts for drift and a failed schedule"></td>
   </tr>
+  <tr>
+    <td><img src="docs/assets/screenshots/prompt-diff-desktop-light.png" alt="Two prompt versions side by side, with the verdict: a moderate change and an exact_match regression on German items"></td>
+    <td><img src="docs/assets/screenshots/prompts-desktop-dark.png" alt="Prompts by folder with their source, labels and last verdict"></td>
+  </tr>
 </table>
 
 <p align="center">

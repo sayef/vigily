@@ -28,7 +28,26 @@ import { useTitle } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 import { useSecrets } from "@/pages/notifications";
 
-const FIELD_LABEL: Record<string, string> = { webhook_url: "Webhook URL", url: "URL", signing_key: "Signing key", password: "SMTP password" };
+const FIELD_LABEL: Record<string, string> = {
+  webhook_url: "Webhook URL",
+  url: "URL",
+  signing_key: "Signing key",
+  password: "SMTP password",
+  secret_key: "Secret key",
+  webhook_secret: "Webhook secret",
+};
+const VALUE_HINT: Record<string, string> = {
+  signing_key: "a long random string, shared with the receiver",
+  password: "",
+  secret_key: "sk-lf-…",
+  webhook_secret: "the signing secret Langfuse shows for the webhook",
+};
+const ENV_HINT: Record<string, string> = {
+  password: "SMTP_PASSWORD",
+  signing_key: "WEBHOOK_SIGNING_KEY",
+  secret_key: "LANGFUSE_SECRET_KEY",
+  webhook_secret: "LANGFUSE_WEBHOOK_SECRET",
+};
 
 const HELP: Record<ChannelKind, React.ReactNode> = {
   slack: (
@@ -57,19 +76,19 @@ const HELP: Record<ChannelKind, React.ReactNode> = {
 const DEFAULT_PORT: Record<SmtpSecurity, number> = { starttls: 587, tls: 465, none: 25 };
 
 type Mode = "keep" | "value" | "env" | "remove";
-interface SecretDraft {
+export interface SecretDraft {
   mode: Mode;
   value: string;
   env: string;
 }
 
-function initialSecret(state: SecretState | undefined, canStore: boolean): SecretDraft {
+export function initialSecret(state: SecretState | undefined, canStore: boolean): SecretDraft {
   const set = !!state && state.source !== "none";
   const env = state?.source.startsWith("env:") ? state.source.slice(4) : "";
   return { mode: set ? "keep" : canStore ? "value" : "env", value: "", env };
 }
 
-function secretInput(d: SecretDraft): SecretInput | undefined {
+export function secretInput(d: SecretDraft): SecretInput | undefined {
   // An empty value field leaves the secret as it is; "Remove" deletes it.
   if (d.mode === "value") return d.value ? { value: d.value } : undefined;
   if (d.mode === "env") return { env: d.env.trim() };
@@ -77,7 +96,7 @@ function secretInput(d: SecretDraft): SecretInput | undefined {
   return undefined;
 }
 
-const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+export const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 interface Draft {
   kind: ChannelKind;
@@ -505,7 +524,7 @@ function ChannelForm({ channel, secrets }: { channel: Channel | undefined; secre
 }
 
 /** A write-only secret: its current state, and keep it, store a new value, read an environment variable, or remove it. */
-function SecretField({
+export function SecretField({
   field,
   required,
   state,
@@ -584,7 +603,7 @@ function SecretField({
                 disabled={noKey}
                 value={draft.value}
                 onChange={(e) => onChange({ ...draft, value: e.target.value })}
-                placeholder={field === "signing_key" ? "a long random string, shared with the receiver" : field === "password" ? "" : "https://…"}
+                placeholder={VALUE_HINT[field] ?? "https://…"}
                 className="h-9 font-mono"
               />
             )}
@@ -594,12 +613,12 @@ function SecretField({
                   aria-label={`${FIELD_LABEL[field]}: environment variable name`}
                   value={draft.env}
                   onChange={(e) => onChange({ ...draft, env: e.target.value })}
-                  placeholder={field === "password" ? "SMTP_PASSWORD" : field === "signing_key" ? "WEBHOOK_SIGNING_KEY" : "SLACK_WEBHOOK_URL"}
+                  placeholder={ENV_HINT[field] ?? "SLACK_WEBHOOK_URL"}
                   className="h-9 max-w-xs font-mono"
                   spellCheck={false}
                   autoComplete="off"
                 />
-                <span className="text-sm text-faint">The engine reads this variable from its own environment each time it sends; the value never leaves the engine.</span>
+                <span className="text-sm text-faint">The engine reads this variable from its own environment each time it needs the value; the value never leaves the engine.</span>
               </div>
             )}
             {draft.mode === "remove" && <span className="text-sm text-muted-foreground">The stored value is deleted when you save.</span>}

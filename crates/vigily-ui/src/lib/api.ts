@@ -814,6 +814,8 @@ export interface TraceRow {
   mixed_currency?: boolean;
   currency: string;
   models: string[];
+  /** The prompt versions its spans used (at most 8). */
+  prompts?: { name: string; version: number }[];
   payloads: Payloads;
   chunks: number;
 }
@@ -882,6 +884,8 @@ export interface TraceFilter {
   until?: number | null;
   q?: string | null;
   eval_item?: string | null;
+  /** A prompt name, or one version: `support/answer@8`. */
+  prompt?: string | null;
   limit?: number;
   offset?: number;
 }
@@ -893,4 +897,366 @@ export const traceApi = {
     return request<TracesResponse>("GET", `/api/v1/traces?${s}`, undefined, signal);
   },
   get: (id: string, signal?: AbortSignal) => request<TraceDetail>("GET", `/api/v1/traces/${enc(id)}`, undefined, signal),
+};
+
+// ---------------------------------------------------------------------------------------------
+// Prompts: the registry, drift verdicts and their settings (vigily-api `prompts`, `prompt_drift`).
+
+export type PromptKind = "text" | "chat";
+export type PromptSource = "vigily" | "langfuse";
+/** How much a prompt changed, lowest first. */
+export type DriftLevel = "unchanged" | "cosmetic" | "minor" | "moderate" | "major";
+export const DRIFT_LEVELS: DriftLevel[] = ["unchanged", "cosmetic", "minor", "moderate", "major"];
+export type BehaviourVerdict = "regressed" | "improved" | "no_change" | "insufficient";
+
+/** A prompt's last verdict, kept with its head. */
+export interface DriftSummary {
+  from: number;
+  to: number;
+  /** `previous`, `label:<label>`, `cumulative` or `request`. */
+  pair: string;
+  level: DriftLevel;
+  behaviour?: BehaviourVerdict;
+  summary: string;
+  computed_at: number;
+}
+
+export interface Prompt {
+  name: string;
+  kind: PromptKind;
+  latest_version: number;
+  labels: Record<string, number>;
+  tags: string[];
+  source: PromptSource;
+  /** The connector's id, for imported prompts. */
+  connector?: string;
+  created_at: number;
+  updated_at: number;
+  /** Imported versions deleted at the source. */
+  upstream_deleted?: number[];
+  drift?: DriftSummary;
+}
+
+export interface LinkCounts {
+  eval_runs: number;
+  runs: number;
+  suites: number;
+  traces: number;
+}
+
+export type ChatEntry = { role: string; content: string } | { placeholder: string };
+export type Template = string | ChatEntry[];
+
+export interface PromptVersion {
+  name: string;
+  version: number;
+  kind: PromptKind;
+  template: Template;
+  variables: string[];
+  model?: string;
+  params: Record<string, Json>;
+  config: Record<string, Json>;
+  commit_message?: string;
+  author?: string;
+  created_at: number;
+  source: PromptSource;
+  upstream?: { connector: string; id: string; version: number; updated_at?: number };
+  /** The template with prompt references inlined (imports that store it). */
+  resolved?: Template;
+  content_hash: string;
+  changes?: { from: number; added: number; removed: number };
+  labels?: string[];
+  upstream_deleted?: boolean;
+}
+
+export interface PromptVersionSummary {
+  version: number;
+  labels: string[];
+  model?: string;
+  commit_message?: string;
+  author?: string;
+  created_at: number;
+  content_hash: string;
+  changes?: { from: number; added: number; removed: number };
+  upstream_deleted?: boolean;
+  /** The static level against the previous version. */
+  drift?: DriftLevel;
+}
+
+export interface PromptEvent {
+  at: number;
+  principal: string;
+  action: "created" | "labelled" | "unlabelled" | "deleted";
+  version: number;
+  label?: string;
+  previous?: number;
+}
+
+export interface LinkedRun {
+  run_id: string;
+  name: string;
+  kind: string;
+  experiment?: string;
+  created_at: number;
+  status: Status;
+  version: number;
+}
+
+export interface PromptSuite {
+  key: string;
+  experiment?: string;
+  dataset?: string;
+  prompt: string;
+  versions: number[];
+  scores: string[];
+  runs: { run_id: string; name: string; created_at: number; status: Status; version: number; dataset_version?: number; scores: Record<string, number> }[];
+}
+
+export interface PromptLinks {
+  name: string;
+  versions: { version: number; eval_runs: number; runs: number; traces: number }[];
+  suites: PromptSuite[];
+  runs: LinkedRun[];
+}
+
+export interface Finding {
+  what: string;
+  level: DriftLevel;
+  detail?: string;
+  key?: string;
+  from?: Json;
+  to?: Json;
+}
+
+export interface MessageChange {
+  message: string;
+  level: DriftLevel;
+  token_distance: number;
+  changed_lines: number;
+}
+
+export interface ScoreChange {
+  score: string;
+  verdict: BehaviourVerdict;
+  from: number;
+  to: number;
+  delta: number;
+  n: number;
+  higher_is_better: boolean;
+  test?: string;
+  p?: number;
+  p_adjusted?: number;
+  rank_biserial?: number;
+  mde?: number;
+  min_effect: number;
+  regressions: number;
+  fixed: number;
+  /** Why the verdict is `insufficient`. */
+  note?: string;
+}
+
+export interface SegmentChange {
+  key: string;
+  value: string;
+  score: string;
+  verdict: BehaviourVerdict;
+  n: number;
+  from: number;
+  to: number;
+  delta: number;
+  p?: number;
+  p_adjusted?: number;
+  rank_biserial?: number;
+}
+
+export type DriftCheck =
+  | { check: "structural"; level: DriftLevel; findings: Finding[] }
+  | { check: "text"; level: DriftLevel; token_distance: number; changed_lines: number; message?: string; messages?: MessageChange[] }
+  | { check: "parameters"; level: DriftLevel; findings: Finding[] }
+  | {
+      check: "behaviour";
+      verdict: BehaviourVerdict;
+      suite: string;
+      experiment?: string;
+      dataset?: string;
+      from_runs: string[];
+      to_run: string;
+      scores: ScoreChange[];
+      segments?: SegmentChange[];
+    }
+  /** A check from a newer engine; shown by name only. */
+  | { check: string; level?: DriftLevel };
+
+export interface DiffSpan {
+  text: string;
+  changed?: boolean;
+}
+
+export interface DiffLine {
+  tag: "equal" | "delete" | "insert";
+  old?: number;
+  new?: number;
+  spans: DiffSpan[];
+}
+
+export interface DiffBlock {
+  message: string;
+  from_role?: string;
+  to_role?: string;
+  lines: DiffLine[];
+}
+
+export interface PromptDrift {
+  name: string;
+  from: number;
+  to: number;
+  pair: string;
+  level: DriftLevel;
+  behaviour?: BehaviourVerdict;
+  checks: DriftCheck[];
+  summary: string;
+  explanation: string[];
+  computed_at: number;
+  config_digest: string;
+  blocks?: DiffBlock[];
+}
+
+export interface Thresholds {
+  text_moderate: number;
+  text_major: number;
+  temperature: number;
+}
+
+export interface PromptOverrides {
+  thresholds?: Thresholds;
+  watched_labels?: string[];
+  alert_level?: DriftLevel;
+  notify_on?: BehaviourVerdict[];
+  schedules?: string[];
+}
+
+export interface PromptSettings {
+  /** 0 before the settings were first saved; each save adds one. */
+  version: number;
+  thresholds: Thresholds;
+  watched_labels: string[];
+  alert_level: DriftLevel;
+  notify_on?: BehaviourVerdict[];
+  cumulative_days: number;
+  window: number;
+  prompts?: Record<string, PromptOverrides>;
+  updated_at?: number;
+  changed_by?: string;
+}
+
+/** A prompt name as one path segment: `/` becomes `%2F`. */
+const seg = (name: string) => encodeURIComponent(name);
+
+export const promptApi = {
+  list: (signal?: AbortSignal) => request<{ prompts: Prompt[]; links?: Record<string, LinkCounts> }>("GET", "/api/v1/prompts", undefined, signal),
+  version: (name: string, version: number | null, signal?: AbortSignal) =>
+    request<PromptVersion>("GET", `/api/v1/prompts/${seg(name)}${version ? `?version=${version}` : ""}`, undefined, signal),
+  versions: (name: string, signal?: AbortSignal) => request<{ prompt: Prompt; versions: PromptVersionSummary[] }>("GET", `/api/v1/prompts/${seg(name)}/versions`, undefined, signal),
+  events: (name: string, signal?: AbortSignal) => request<{ name: string; events: PromptEvent[] }>("GET", `/api/v1/prompts/${seg(name)}/events`, undefined, signal),
+  links: (name: string, signal?: AbortSignal) => request<PromptLinks>("GET", `/api/v1/prompts/${seg(name)}/links`, undefined, signal),
+  diff: (name: string, from: number | null, to: number | null, signal?: AbortSignal) => {
+    const s = new URLSearchParams();
+    if (from) s.set("from", String(from));
+    if (to) s.set("to", String(to));
+    return request<PromptDrift>("GET", `/api/v1/prompts/${seg(name)}/diff?${s}`, undefined, signal);
+  },
+  drift: (name: string, signal?: AbortSignal) => request<{ name: string; verdicts: PromptDrift[] }>("GET", `/api/v1/prompts/${seg(name)}/drift`, undefined, signal),
+  calibration: (name: string, signal?: AbortSignal) =>
+    request<{ name: string; steps: { from: number; to: number; token_distance: number; level: DriftLevel }[]; quantiles: Record<string, number>; thresholds: Thresholds; levels: Record<string, number> }>(
+      "GET",
+      `/api/v1/prompts/${seg(name)}/calibration`,
+      undefined,
+      signal,
+    ),
+  settings: (signal?: AbortSignal) => request<PromptSettings>("GET", "/api/v1/prompts/settings", undefined, signal),
+  setSettings: (s: PromptSettings) => request<PromptSettings>("PUT", "/api/v1/prompts/settings", s),
+};
+
+// ---------------------------------------------------------------------------------------------
+// Connectors: prompts imported from Langfuse (vigily-api `connectors`).
+
+export type ConnectorState = "never" | "ok" | "retrying" | "failing" | "disabled";
+
+export interface SyncCounts {
+  prompts: number;
+  versions: number;
+  labels: number;
+  deleted: number;
+  conflicts: number;
+}
+
+export interface SyncReport {
+  trigger: "poll" | "manual" | "webhook";
+  full: boolean;
+  prompt?: string;
+  started_at: number;
+  finished_at: number;
+  ok: boolean;
+  counts: SyncCounts;
+  requests: number;
+  error?: string;
+}
+
+export interface ConnectorStatus {
+  state: ConnectorState;
+  last_sync?: SyncReport;
+  last_success_at?: number;
+  last_error?: string;
+  failures: number;
+  /** Prompts this connector has in the registry now. */
+  prompts: number;
+  totals: SyncCounts;
+  next_sync_at?: number;
+}
+
+export interface Connector {
+  id: string;
+  name: string;
+  kind: "langfuse";
+  enabled: boolean;
+  settings: { host: string; public_key: string; interval: number; resolve?: boolean; prompts?: string[] };
+  secrets: Record<string, SecretState>;
+  /** The folder of its imported prompts: `langfuse/<name>`. */
+  folder: string;
+  /** Relative to the engine's address. */
+  webhook_path: string;
+  status: ConnectorStatus;
+  created_at: number;
+  updated_at: number;
+  changed_by?: string;
+}
+
+export interface ConnectorFields {
+  enabled?: boolean;
+  host?: string;
+  public_key?: string;
+  interval?: number;
+  resolve?: boolean;
+  prompts?: string[];
+  secrets?: Record<string, SecretInput>;
+}
+
+export interface ConnectorLogEntry {
+  at: number;
+  level: "info" | "warning" | "error";
+  kind: "sync" | "conflict" | "webhook";
+  prompt?: string;
+  version?: number;
+  message: string;
+}
+
+export const connectorApi = {
+  list: (signal?: AbortSignal) => request<{ connectors: Connector[] }>("GET", "/api/v1/connectors", undefined, signal),
+  get: (id: string, signal?: AbortSignal) => request<Connector>("GET", `/api/v1/connectors/${enc(id)}`, undefined, signal),
+  create: (c: ConnectorFields & { name: string; kind: "langfuse"; public_key: string }) => request<Connector>("POST", "/api/v1/connectors", c),
+  update: (id: string, p: ConnectorFields) => request<Connector>("PATCH", `/api/v1/connectors/${enc(id)}`, p),
+  remove: (id: string, prompts: "keep" | "delete") => request<{ deleted: boolean; prompts_deleted: number }>("DELETE", `/api/v1/connectors/${enc(id)}?prompts=${prompts}`),
+  sync: (id: string) => request<SyncReport>("POST", `/api/v1/connectors/${enc(id)}/sync`, {}),
+  log: (id: string, kind: ConnectorLogEntry["kind"] | null, signal?: AbortSignal) =>
+    request<{ entries: ConnectorLogEntry[] }>("GET", `/api/v1/connectors/${enc(id)}/log?limit=200${kind ? `&kind=${kind}` : ""}`, undefined, signal),
 };
