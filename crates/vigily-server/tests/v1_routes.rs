@@ -568,6 +568,61 @@ async fn schedules_start_now_and_are_followed_by_id() {
     assert_eq!(st, StatusCode::UNSUPPORTED_MEDIA_TYPE);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_schedule_waiting_to_retry_is_not_started_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = Config {
+        schedule: vec![ScheduleConfig {
+            name: "flaky".into(),
+            description: None,
+            cron: "0 2 * * *".into(),
+            timezone: "UTC".into(),
+            command: vec!["sh".into(), "-c".into(), "exit 3".into()],
+            workdir: None,
+            env: Default::default(),
+            timeout: "10s".into(),
+            retries: 1,
+            retry_delay: "3s".into(),
+            missed: Default::default(),
+            enabled: true,
+            keep_runs: 200,
+            keep_days: 90,
+            keep_output: 50,
+            prompt: None,
+        }],
+        base_dir: dir.path().to_path_buf(),
+        ..Default::default()
+    };
+    let a = setup(Arc::new(MemoryStore::new()), config).await;
+    let (st, _, v) = post(&a.app, "/api/v1/schedules/flaky/run", json!({})).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{v}");
+    let first = v["id"].as_str().unwrap().to_string();
+    let follow = format!("/api/v1/schedules/flaky/runs/{first}");
+    for _ in 0..50 {
+        let (_, v) = get(&a.app, &follow).await;
+        if v["status"] == "failed" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    // Between the failed attempt and its retry no attempt is running, but the run is not over.
+    let (st, _, v) = post(&a.app, "/api/v1/schedules/flaky/run", json!({})).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["error"]["code"], "conflict");
+    let msg = v["error"]["message"].as_str().unwrap();
+    assert!(
+        msg.starts_with(&format!(
+            "schedule flaky is waiting to retry: attempt 1 failed (run {first}) and attempt 2 starts at "
+        )),
+        "{msg}"
+    );
+    assert!(
+        msg.ends_with(" UTC; start it again once that run ends"),
+        "{msg}"
+    );
+}
+
 #[tokio::test]
 async fn info_lists_the_new_capabilities() {
     let a = app().await;

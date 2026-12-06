@@ -819,17 +819,12 @@ async fn run_schedule(
         .cloned()
         .ok_or_else(|| not_found(format!("no schedule named {name} in the configuration")))?;
     s.records.refresh().await?;
-    if let Some(r) = evals::schedule_runs(&*s.records, &name)
-        .await?
-        .into_iter()
-        .find(|r| r.status == evals::ScheduleRunStatus::Running)
-    {
+    // Held while checking and starting, so a linked start or another request cannot slip in.
+    let _one = s.linked_lock.lock().await;
+    if let Some(busy) = crate::scheduler::busy_state(&s, &name).await? {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
-            format!(
-                "schedule {name} is running now (run {}); start it again once that run ends",
-                r.id
-            ),
+            busy_message(&name, &busy),
         ));
     }
     let first = crate::scheduler::start_now(s.clone(), cfg).await;
@@ -847,6 +842,26 @@ async fn run_schedule(
         res.headers_mut().insert(header::LOCATION, v);
     }
     Ok(res)
+}
+
+/// Why `POST schedules/{name}/run` refuses to start: the state the schedule is in.
+fn busy_message(name: &str, busy: &crate::scheduler::Busy) -> String {
+    use crate::scheduler::Busy;
+    let state = match busy {
+        Busy::Running(id) => format!("is running now (run {id})"),
+        Busy::WaitingToRetry(w) => format!(
+            "is waiting to retry: attempt {} failed (run {}) and attempt {} starts at {}",
+            w.next_attempt - 1,
+            w.failed,
+            w.next_attempt,
+            Utc.timestamp_micros(w.at)
+                .single()
+                .map(|d| d.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+                .unwrap_or_default()
+        ),
+        Busy::Starting => "is starting a run".to_string(),
+    };
+    format!("schedule {name} {state}; start it again once that run ends")
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -6,6 +6,14 @@ All notable changes to vigily are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `POST /api/v1/schedules/{name}/run` (and `vigily schedules run`) no longer starts a schedule that
+  is waiting to retry a failed attempt: it answers 409 with "schedule NAME is waiting to retry:
+  attempt 1 failed (run ID) and attempt 2 starts at TIME UTC; start it again once that run ends".
+  Before, only an attempt recorded as running counted, so a start in the retry delay overlapped
+  the run.
+
 ## [0.1.0-beta.3](https://github.com/sayef/vigily/releases/tag/v0.1.0-beta.3) - 2026-12-06
 
 ### Changed
