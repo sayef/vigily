@@ -12,7 +12,15 @@
         "resolve": true,
         "prompts": [
           "support/*"
-        ]
+        ],
+        "import": {
+          "prompts": true,
+          "traces": true,
+          "scores": true,
+          "payloads": false,
+          "project": "support-bot"
+        },
+        "max_requests_per_minute": 20
       },
       "secrets": {
         "secret_key": {
@@ -52,9 +60,17 @@
           "versions": 41,
           "labels": 9,
           "deleted": 1,
-          "conflicts": 1
+          "conflicts": 1,
+          "traces": 840,
+          "spans": 1210,
+          "scores": 655
         },
-        "next_sync_at": 1796500600450000
+        "next_sync_at": 1796500600450000,
+        "imports": {
+          "traces_until": 1796500300000000,
+          "scores_until": 1796500300000000,
+          "backfill_from": 1793908300000000
+        }
       },
       "created_at": 1796500000000000,
       "updated_at": 1796500000000000,
@@ -69,7 +85,14 @@
         "host": "https://langfuse.example.com",
         "public_key": "pk-lf-11111111-example",
         "interval": 600,
-        "resolve": false
+        "resolve": false,
+        "import": {
+          "prompts": true,
+          "traces": false,
+          "scores": false,
+          "payloads": false
+        },
+        "max_requests_per_minute": 20
       },
       "secrets": {
         "secret_key": {

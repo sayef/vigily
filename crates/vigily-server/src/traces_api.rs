@@ -5,7 +5,8 @@
 //! | `POST /api/v1/traces/ingest` | Stores a batch of spans (`{"spans": [...]}`), see [`vigily_core::traces::SpanIn`] |
 //! | `POST /v1/traces`            | The same for an OpenTelemetry OTLP/HTTP JSON export |
 //! | `GET /api/v1/traces`         | Trace summaries, newest first, filtered by run, model, status, time and name |
-//! | `GET /api/v1/traces/{id}`    | One trace with its spans |
+//! | `POST /api/v1/traces/scores` | Stores scores of traces (`{"scores": [...]}`), see [`vigily_api::traces::ScoreIn`] |
+//! | `GET /api/v1/traces/{id}`    | One trace with its spans and scores |
 //! | `DELETE /api/v1/traces/{id}` | Deletes one trace |
 //! | `POST /api/v1/traces/delete` | Deletes traces by id, and erases them from storage with `erase` |
 //! | `GET /api/v1/tracing/policy` | The payload policy of a project, for clients to apply before sending |
@@ -21,9 +22,10 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::Value;
 use vigily_api::traces::{
-    DeleteTraces, IngestBody, Policy, RunRef, Totals, TraceDeleted, TraceResponse, TraceRow,
-    TracesDeleted, TracesResponse, TracingPolicy,
+    DeleteTraces, IngestBody, Policy, RunRef, ScoresBody, ScoresReport, Totals, TraceDeleted,
+    TraceResponse, TraceRow, TracesDeleted, TracesResponse, TracingPolicy,
 };
+use vigily_core::prompt_evidence::{self, NewScore};
 use vigily_core::traces::{self, IngestReport, SpanIn, TraceSummary};
 
 use crate::auth::Scoped;
@@ -37,10 +39,17 @@ pub const MAX_INGEST_BYTES: usize = 32 * 1024 * 1024;
 /// The tracing routes, relative to the API root, by the scope they need.
 pub fn routes() -> Scoped {
     Scoped::default()
-        .ingest(Router::new().route(
-            "/traces/ingest",
-            post(ingest).layer(DefaultBodyLimit::max(MAX_INGEST_BYTES)),
-        ))
+        .ingest(
+            Router::new()
+                .route(
+                    "/traces/ingest",
+                    post(ingest).layer(DefaultBodyLimit::max(MAX_INGEST_BYTES)),
+                )
+                .route(
+                    "/traces/scores",
+                    post(scores).layer(DefaultBodyLimit::max(MAX_INGEST_BYTES)),
+                ),
+        )
         .read(
             Router::new()
                 .route("/traces", get(list))
@@ -69,7 +78,8 @@ fn bad(m: impl Into<String>) -> ApiError {
     ApiError::new(StatusCode::BAD_REQUEST, m)
 }
 
-async fn store(s: &AppState, spans: Vec<SpanIn>) -> Result<IngestReport, ApiError> {
+/// Stores spans (sent or imported) under the ingest lock and refreshes the trace caches.
+pub(crate) async fn store(s: &AppState, spans: Vec<SpanIn>) -> Result<IngestReport, ApiError> {
     let snap = s.catalog.snapshot();
     let experiment_of = move |run: &str| snap.get(run).and_then(|e| e.run.experiment.clone());
     let report = {
@@ -92,6 +102,43 @@ async fn ingest(
     let body: IngestBody = serde_json::from_slice(&body)
         .map_err(|e| bad(format!("expected {{\"spans\": [...]}}: {e}")))?;
     Ok(Json(store(&s, body.spans).await?))
+}
+
+/// Stores trace scores from `source` (`api` or `langfuse`) under the ingest lock, so the trace
+/// summaries they are linked by are current.
+pub(crate) async fn store_scores(
+    s: &AppState,
+    scores: Vec<NewScore>,
+    source: &str,
+) -> Result<ScoresReport, ApiError> {
+    let _one_at_a_time = s.ingest_lock.lock().await;
+    Ok(prompt_evidence::put_scores(
+        &*s.records,
+        &s.config.tracing,
+        scores,
+        source,
+        vigily_core::now_micros(),
+    )
+    .await?)
+}
+
+async fn scores(
+    State(s): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<ScoresReport> {
+    crate::from_a_client(&headers, "scores")?;
+    let body: ScoresBody = serde_json::from_slice(&body)
+        .map_err(|e| bad(format!("expected {{\"scores\": [...]}}: {e}")))?;
+    let scores = body
+        .scores
+        .into_iter()
+        .map(|score| NewScore {
+            score,
+            prompt: None,
+        })
+        .collect();
+    Ok(Json(store_scores(&s, scores, "api").await?))
 }
 
 /// OTLP/HTTP with JSON encoding. Protobuf is refused with 415 and a hint.
@@ -244,6 +291,7 @@ async fn one(State(s): State<Arc<AppState>>, Path(id): Path<String>) -> ApiResul
         Some(p) => s.config.tracing.policy(Some(p)).1,
         None => s.config.tracing.strictest().1,
     };
+    let scores = prompt_evidence::scores_of_trace(&*s.records, &summary.id).await?;
     Ok(Json(TraceResponse {
         trace: TraceRow {
             run_name: run_name(&snap, summary.run_id.as_deref()),
@@ -252,6 +300,7 @@ async fn one(State(s): State<Arc<AppState>>, Path(id): Path<String>) -> ApiResul
         },
         spans,
         max_field_bytes,
+        scores,
     }))
 }
 

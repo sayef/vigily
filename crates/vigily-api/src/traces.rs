@@ -231,6 +231,9 @@ pub struct SpanIn {
     /// [`crate::prompts::SPAN_ATTRIBUTES`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<crate::prompts::PromptRef>,
+    /// Where the span was imported from (`langfuse`); absent for spans sent to vigily.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 /// A stored span.
@@ -282,7 +285,29 @@ pub struct Span {
     /// identifier, not free text).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<crate::prompts::PromptRef>,
+    /// Output descriptors of an LLM span, computed before the payload policy applies and kept in
+    /// every payload mode: numbers, booleans and identifiers only (see [`DESCRIPTORS`]).
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub descriptors: Map<String, Value>,
 }
+
+/// The output descriptors the engine computes for LLM spans, in the order they are shown:
+///
+/// - `output_tokens`: the output's length in tokens (the reported usage, else counted);
+/// - `refusal`: 1 when the output reads as a refusal (a fixed phrase list), else 0;
+/// - `json_valid`: 1 when the output parses as JSON, for prompt versions whose
+///   `response_format` asks for JSON;
+/// - `schema_valid`: 1 when the output also satisfies the `response_format` JSON schema;
+/// - `tool_calls`: the number of tool calls in the output;
+/// - `tool_mix`: the distinct tools called, sorted and joined by `+` (`none` without any).
+pub const DESCRIPTORS: [&str; 6] = [
+    "output_tokens",
+    "refusal",
+    "json_valid",
+    "schema_valid",
+    "tool_calls",
+    "tool_mix",
+];
 
 fn is_zero(n: &u32) -> bool {
     *n == 0
@@ -331,6 +356,9 @@ pub struct TraceSummary {
     pub payloads: PayloadMode,
     /// The number of span chunks (`tspan/<id>/<n>`).
     pub chunks: u32,
+    /// Where the trace was imported from (`langfuse`); absent for traces sent to vigily.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 impl TraceSummary {
@@ -410,6 +438,82 @@ pub struct TraceResponse {
     pub spans: Vec<Span>,
     /// The field limit of the trace's payload policy now (for "truncated to N KiB").
     pub max_field_bytes: usize,
+    /// The trace's scores, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scores: Vec<TraceScore>,
+}
+
+/// What kind of value a trace score holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScoreDataType {
+    /// A number.
+    #[default]
+    Numeric,
+    /// Pass or fail, stored as 1 or 0.
+    Boolean,
+    /// A category; it takes no part in statistics.
+    Categorical,
+}
+
+/// A score of a trace as it is sent: user feedback, a judge's grade, a check's verdict.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ScoreIn {
+    pub trace_id: String,
+    /// The span the score is about, when it is about one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span_id: Option<String>,
+    /// 1 to 128 characters, such as `helpfulness` or `user_feedback`.
+    pub name: String,
+    /// A number, `true`/`false`, or a category (a string).
+    pub value: Value,
+    /// Makes the score idempotent: a score sent again with the same id replaces it. Without one,
+    /// the score replaces the trace's earlier score of the same name on the same span.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// When it was given, UTC microseconds; the time it arrives when not set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<i64>,
+}
+
+/// `POST traces/scores`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ScoresBody {
+    pub scores: Vec<ScoreIn>,
+}
+
+/// What `POST traces/scores` stored.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ScoresReport {
+    /// Scores stored, new or replacing one with the same id.
+    pub accepted: usize,
+    /// Accepted scores that count toward a prompt version's production evidence: their trace
+    /// names a prompt version and belongs to no run.
+    pub linked: usize,
+}
+
+/// A stored trace score.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TraceScore {
+    pub id: String,
+    pub trace_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span_id: Option<String>,
+    pub name: String,
+    pub data_type: ScoreDataType,
+    /// Numeric and boolean scores (1 or 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<f64>,
+    /// Categorical scores. In `metadata` payload mode only identifier-like categories are kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    /// `api` (sent to vigily) or `langfuse` (imported).
+    pub source: String,
+    /// UTC microseconds.
+    pub at: i64,
+    /// The prompt version of the trace when the score arrived.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<crate::prompts::PromptRef>,
 }
 
 /// `DELETE traces/{id}`.

@@ -41,16 +41,16 @@ pub const MDE_ALPHA: f64 = 0.05;
 pub const MIN_R: f64 = 0.2;
 
 /// What one draft says, with its one-sided p and the adjusted p.
-struct Judged {
-    verdict: BehaviourVerdict,
-    p: Option<f64>,
-    p_adjusted: Option<f64>,
-    note: Option<String>,
+pub(crate) struct Judged {
+    pub(crate) verdict: BehaviourVerdict,
+    pub(crate) p: Option<f64>,
+    pub(crate) p_adjusted: Option<f64>,
+    pub(crate) note: Option<String>,
 }
 
 /// Judges drafts together: one-sided p-values, Benjamini–Hochberg across them, then the rule in
 /// the module documentation.
-fn judge(drafts: &[&Draft], q: f64, min_effect: f64) -> Vec<Judged> {
+pub(crate) fn judge(drafts: &[&Draft], q: f64, min_effect: f64) -> Vec<Judged> {
     let p: Vec<f64> = drafts
         .iter()
         .map(|d| d.d.test.as_ref().map_or(f64::NAN, |t| (t.p / 2.0).min(1.0)))
@@ -260,6 +260,8 @@ pub async fn behaviour(
             to_run: current.run_id.clone(),
             scores,
             segments,
+            source: Default::default(),
+            windows: None,
         });
     }
     Ok(out)

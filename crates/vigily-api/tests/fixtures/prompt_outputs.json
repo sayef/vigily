@@ -1,0 +1,44 @@
+{
+  "name": "support/answer",
+  "days": 30,
+  "versions": [
+    {
+      "version": 2,
+      "outputs": 120,
+      "descriptors": {
+        "json_valid": 0.75,
+        "output_tokens": 39.5,
+        "refusal": 0.25,
+        "schema_valid": 0.75,
+        "tool_calls": 0.0
+      },
+      "scores": {
+        "helpfulness": {
+          "mean": 0.6000000000000006,
+          "n": 120
+        }
+      },
+      "first_at": 1796520388631850,
+      "last_at": 1796520388631969
+    },
+    {
+      "version": 1,
+      "outputs": 120,
+      "descriptors": {
+        "json_valid": 1.0,
+        "output_tokens": 39.5,
+        "refusal": 0.0,
+        "schema_valid": 1.0,
+        "tool_calls": 0.0
+      },
+      "scores": {
+        "helpfulness": {
+          "mean": 0.8000000000000004,
+          "n": 120
+        }
+      },
+      "first_at": 1796516788611846,
+      "last_at": 1796516788611965
+    }
+  ]
+}

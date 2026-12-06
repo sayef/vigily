@@ -21,19 +21,33 @@
 //! `prompt_drift` alert, critical when |Δ| is at least twice its minimum effect, deduplicated as
 //! `prompt/{name}/{from}->{to}/behaviour/{score}` (`{score}@{key}={value}` for a segment).
 //! `improved`, `no_change` and `insufficient` alert only when listed in `notify_on`.
+//!
+//! **Production evidence.** Each tick also looks at the moves of watched labels in the last
+//! `2 × trace_window_days` days (see [`vigily_core::prompt_traces`]). When no eval run compares
+//! the two versions, the scores of production traces (sent to vigily or imported from Langfuse)
+//! before and after the move give the behavioural verdict, marked observational; its alerts are
+//! deduplicated like those of prompt suites. The output descriptors of the same windows are
+//! compared in every case, and a descriptor that drifted sends one warning,
+//! `prompt/{name}/{from}->{to}/outputs`. A move is checked again when its evidence grows or its
+//! window closes.
 
 use std::collections::{BTreeSet, HashMap};
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use vigily_api::evals::{Alert, AlertKind, ScheduleRunStatus, Severity};
+use vigily_api::prompts::PromptRef;
 use vigily_api::prompts::{PromptQuery, PromptVersion, PromptsQuery};
+use vigily_core::drift::Level;
 use vigily_core::prompt_drift::{
-    self, BehaviourVerdict, DriftCheck, DriftLevel, DriftSummary, EffectiveSettings, PromptAlert,
-    PromptDrift, VersionPair, CUMULATIVE_LABEL, PAIR_CUMULATIVE, PAIR_PREVIOUS, PROMPT_ENV,
+    self, BehaviourSource, BehaviourVerdict, DriftCheck, DriftLevel, DriftSummary,
+    EffectiveSettings, PromptAlert, PromptDrift, VersionPair, CUMULATIVE_LABEL, PAIR_CUMULATIVE,
+    PAIR_PREVIOUS, PROMPT_ENV,
 };
 use vigily_core::prompts::{self, Change};
-use vigily_core::{evals, now_micros, prompt_behaviour, RecordStore, RunStatus};
+use vigily_core::{
+    evals, now_micros, prompt_behaviour, prompt_evidence, prompt_traces, RecordStore, RunStatus,
+};
 
 use crate::config::ScheduleConfig;
 use crate::AppState;
@@ -322,6 +336,7 @@ pub fn behaviour_alerts(d: &PromptDrift, notify_on: &[BehaviourVerdict]) -> Vec<
         let DriftCheck::Behaviour(b) = c else {
             continue;
         };
+        let traces = b.source == BehaviourSource::Traces;
         for x in b.scores.iter().filter(|x| wanted(x.verdict)) {
             let verb = match x.verdict {
                 BehaviourVerdict::Regressed => format!("{} fell", x.score),
@@ -333,6 +348,18 @@ pub fn behaviour_alerts(d: &PromptDrift, notify_on: &[BehaviourVerdict]) -> Vec<
                 BehaviourVerdict::Insufficient => {
                     format!("{}: {}.", x.score, x.note.clone().unwrap_or_default())
                 }
+                _ if traces => format!(
+                    "{} went from {:.3} to {:.3} on {} scored production traces after the move \
+                     (p {} adjusted, r = {:.2}). {}",
+                    x.score,
+                    x.from,
+                    x.to,
+                    x.n,
+                    x.p_adjusted
+                        .map_or_else(|| "n/a".into(), prompt_drift::p_text),
+                    x.rank_biserial.unwrap_or(0.0),
+                    prompt_traces::OBSERVATIONAL
+                ),
                 _ => format!(
                     "{} went from {:.3} to {:.3} on {} matched items (p {} adjusted, r = {:.2}); \
                      {} items that passed before fail now.",
@@ -384,13 +411,58 @@ pub fn behaviour_alerts(d: &PromptDrift, notify_on: &[BehaviourVerdict]) -> Vec<
     out
 }
 
-/// One monitor tick for prompts: behavioural verdicts of newly evaluated versions, then held
-/// static alerts. Returns the number of new alerts; failures are logged.
+/// The alert of a verdict's output descriptors, when one of them drifted.
+pub fn outputs_alert(d: &PromptDrift) -> Option<Alert> {
+    let o = d.checks.iter().find_map(|c| match c {
+        DriftCheck::Outputs(o) if o.level == Level::Drift => Some(o),
+        _ => None,
+    })?;
+    let mut a = static_alert(d);
+    a.severity = Severity::Warning;
+    let names: Vec<&str> = o
+        .features
+        .iter()
+        .filter(|f| f.level == Level::Drift)
+        .map(|f| f.feature.as_str())
+        .collect();
+    a.title = format!(
+        "{} v{}: outputs shifted against {} ({})",
+        d.name,
+        d.to,
+        against(d),
+        names.join(", ")
+    );
+    let lines: Vec<&String> = d
+        .explanation
+        .iter()
+        .filter(|l| l.starts_with("Outputs: "))
+        .collect();
+    a.detail = format!(
+        "{} {} outputs before the move, {} after.",
+        lines
+            .iter()
+            .map(|l| l.as_str())
+            .collect::<Vec<_>>()
+            .join(" "),
+        o.windows.n_from,
+        o.windows.n_to
+    );
+    a.dedupe = format!("prompt/{}/{}->{}/outputs", d.name, d.from, d.to);
+    Some(a)
+}
+
+/// One monitor tick for prompts: behavioural verdicts of newly evaluated versions, production
+/// evidence around label moves, then held static alerts. Returns the number of new alerts;
+/// failures are logged.
 pub async fn tick(state: &AppState, seen: &Mutex<HashMap<String, String>>) -> usize {
     let mut raised = 0;
     match behaviour_tick(state, seen).await {
         Ok(n) => raised += n,
         Err(e) => tracing::warn!(error = %e, "prompt behaviour check failed"),
+    }
+    match traces_tick(state, seen).await {
+        Ok(n) => raised += n,
+        Err(e) => tracing::warn!(error = %e, "prompt production evidence check failed"),
     }
     match held_tick(state).await {
         Ok(n) => raised += n,
@@ -451,6 +523,96 @@ async fn behaviour_tick(
             }
         }
         seen.lock().insert(p.name.clone(), sig);
+    }
+    Ok(raised)
+}
+
+/// Compares the versions around recent moves of watched labels on production evidence (see the
+/// module documentation).
+async fn traces_tick(
+    state: &AppState,
+    seen: &Mutex<HashMap<String, String>>,
+) -> vigily_core::Result<usize> {
+    let rs = &*state.records;
+    let settings = prompt_drift::settings(rs).await?;
+    let cfg = crate::monitor::drift_config(state);
+    let now = now_micros();
+    let mut raised = 0;
+    for p in prompts::prompts(rs, &PromptsQuery::default()).await? {
+        let eff = settings.effective(&p.name);
+        let days = eff.trace_window_days.max(1);
+        let horizon = now - 2 * i64::from(days) * 86_400_000_000;
+        let events = prompts::events(rs, &p.name).await?;
+        let moves: Vec<prompt_traces::Move> =
+            prompt_traces::label_moves(&events, &eff.watched_labels)
+                .into_iter()
+                .filter(|m| {
+                    m.at >= horizon && m.from <= p.latest_version && m.to <= p.latest_version
+                })
+                .collect();
+        if moves.is_empty() {
+            continue;
+        }
+        // Checked again only when the evidence grew or a window closed.
+        let mut sig = format!("{}/{}|", eff.min_traces, days);
+        for m in &moves {
+            let w = prompt_traces::windows(m, days, now);
+            let count = |v: u32| PromptRef {
+                name: p.name.clone(),
+                version: v,
+            };
+            sig.push_str(&format!(
+                "{}:{}>{}@{}:{}:{}:{};",
+                m.label,
+                m.from,
+                m.to,
+                m.at,
+                w.complete,
+                prompt_evidence::version_count(rs, &count(m.from)).await?,
+                prompt_evidence::version_count(rs, &count(m.to)).await?
+            ));
+        }
+        let key = format!("traces:{}", p.name);
+        if seen.lock().get(&key) == Some(&sig) {
+            continue;
+        }
+        let mut newest: Option<PromptDrift> = None;
+        for m in &moves {
+            let (a, b) = (
+                version(state, &p.name, m.from).await?,
+                version(state, &p.name, m.to).await?,
+            );
+            let pair = prompt_drift::label_pair(&m.label);
+            let d = prompt_drift::compare_cached(rs, &a, &b, &pair, &eff.thresholds).await?;
+            // Eval runs speak for the pair when they compared it; traces add the outputs.
+            let behaviour = if prompt_drift::has_eval_evidence(&d) {
+                None
+            } else {
+                prompt_traces::behaviour(rs, &p.name, m, &cfg, days, eff.min_traces, now).await?
+            };
+            let outputs = prompt_traces::outputs(rs, &p.name, m, cfg.q, days, now).await?;
+            if behaviour.is_none() && outputs.is_none() {
+                continue;
+            }
+            let d = prompt_drift::with_traces(d, behaviour, outputs);
+            prompt_drift::store(rs, &d).await?;
+            for alert in behaviour_alerts(&d, &eff.notify_on) {
+                raised += crate::monitor::notify(state, alert).await as usize;
+            }
+            if let Some(alert) = outputs_alert(&d) {
+                raised += crate::monitor::notify(state, alert).await as usize;
+            }
+            if d.behaviour.is_some() && newest.as_ref().is_none_or(|n| d.to >= n.to) {
+                newest = Some(d);
+            }
+        }
+        if let Some(d) = newest {
+            let current = prompt_drift::summary(rs, &p.name).await?;
+            if current.is_none_or(|c| d.to >= c.to) {
+                prompt_drift::put_summary(rs, &p.name, &DriftSummary::from(&d)).await?;
+            }
+        }
+        seen.lock().insert(key, sig);
     }
     Ok(raised)
 }

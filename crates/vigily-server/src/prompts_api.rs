@@ -15,6 +15,7 @@
 //! | `GET /api/v1/prompts/{name}/diff`                | read   | The drift verdict and side-by-side diff of two versions (`?from=&to=`) |
 //! | `GET /api/v1/prompts/{name}/drift`               | read   | Every verdict computed for the prompt, newest first |
 //! | `GET /api/v1/prompts/{name}/calibration`         | read   | The text distance of each step of the history |
+//! | `GET /api/v1/prompts/{name}/outputs`             | read   | Each version's production output descriptors and scores (`?days=`, 30 by default) |
 //! | `GET /api/v1/prompts/settings`                   | read   | Drift thresholds, watched labels and alert settings |
 //! | `PUT /api/v1/prompts/settings`                   | admin  | Replaces them (`version` as read; 409 when stale) |
 //!
@@ -36,7 +37,7 @@ use axum::{Extension, Json, Router};
 use serde::de::DeserializeOwned;
 use vigily_api::code;
 use vigily_api::prompt_drift::{
-    Calibration, DiffQuery, DriftLevel, PromptDrift, PromptDrifts, PromptSettings,
+    Calibration, DiffQuery, DriftLevel, PromptDrift, PromptDrifts, PromptOutputs, PromptSettings,
 };
 use vigily_api::prompts::{
     LinksQuery, NewPromptVersion, Prompt, PromptAction, PromptDeleted, PromptEvent, PromptEvents,
@@ -65,6 +66,7 @@ pub fn routes() -> Scoped {
                 .route("/prompts/{name}/diff", get(diff))
                 .route("/prompts/{name}/drift", get(drift))
                 .route("/prompts/{name}/calibration", get(calibration))
+                .route("/prompts/{name}/outputs", get(outputs))
                 .route("/prompts/settings", get(get_settings)),
         )
         .ingest(
@@ -361,6 +363,29 @@ async fn calibration(
     Ok(Json(prompt_drift::calibration(&name, &versions, &t)))
 }
 
+#[derive(serde::Deserialize)]
+struct OutputsQuery {
+    #[serde(default)]
+    days: Option<u32>,
+}
+
+async fn outputs(
+    State(s): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    Query(q): Query<OutputsQuery>,
+) -> ApiResult<PromptOutputs> {
+    let days = q.days.unwrap_or(30);
+    if !(1..=365).contains(&days) {
+        return Err(bad("days must be between 1 and 365"));
+    }
+    head_of(&s, &name).await?;
+    let versions = prompts::version_numbers(&*s.records, &name).await?;
+    Ok(Json(
+        vigily_core::prompt_traces::summary(&*s.records, &name, &versions, days, now_micros())
+            .await?,
+    ))
+}
+
 async fn get_settings(State(s): State<Arc<AppState>>) -> ApiResult<PromptSettings> {
     Ok(Json(prompt_drift::settings(&*s.records).await?))
 }
@@ -424,6 +449,15 @@ fn check_settings(s: &AppState, p: &PromptSettings) -> Result<(), ApiError> {
     if !(1..=365).contains(&p.cumulative_days) {
         return Err(bad("cumulative_days must be between 1 and 365"));
     }
+    if !(1..=90).contains(&p.trace_window_days) {
+        return Err(bad("trace_window_days must be between 1 and 90"));
+    }
+    if !(10..=100_000).contains(&p.min_traces) {
+        return Err(bad(
+            "min_traces must be between 10 and 100000 (fewer than 10 traces a window leave a \
+             rank test without power)",
+        ));
+    }
     if p.prompts.len() > MAX_OVERRIDES {
         return Err(bad(format!("at most {MAX_OVERRIDES} prompt overrides")));
     }
@@ -442,7 +476,7 @@ async fn put_settings(
         &bytes,
         "{\"version\", \"thresholds\"?: {\"text_moderate\", \"text_major\", \"temperature\"}, \
          \"watched_labels\"?, \"alert_level\"?, \"notify_on\"?, \"cumulative_days\"?, \"window\"?, \
-         \"prompts\"?}",
+         \"trace_window_days\"?, \"min_traces\"?, \"prompts\"?}",
     )?;
     check_settings(&s, &req)?;
     let _one = s.prompts_lock.lock().await;

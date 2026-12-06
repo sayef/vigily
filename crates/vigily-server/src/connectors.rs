@@ -21,6 +21,9 @@
 //! the prompt to sync: the sync reads the prompt through the API, so a replayed or reordered
 //! event cannot store stale content.
 //!
+//! With `import.traces` (and `import.scores`), a polling or manual sync also imports Langfuse
+//! generations and their scores ([`crate::langfuse_import`]); webhooks sync prompts only.
+//!
 //! Every enabled connector is synced in the background once per interval. After
 //! [`FAILING_AFTER`] failed syncs in a row the connector is `failing` and raises one
 //! `connector_failed` alert per run of failures, routed like every alert.
@@ -39,9 +42,10 @@ use vigily_api::code;
 use vigily_api::connectors::{
     check_name as check_connector_name, Connector, ConnectorDeleted, ConnectorKind, ConnectorLog,
     ConnectorPatch, ConnectorSettings, ConnectorState, ConnectorStatus, Connectors,
-    DeleteConnectorQuery, LogEntry, LogKind, LogLevel, LogQuery, NewConnector, SyncReport,
-    SyncTrigger, WebhookAccepted, DEFAULT_INTERVAL, DEFAULT_LANGFUSE_HOST, FAILING_AFTER,
-    IMPORT_FOLDER, MAX_INTERVAL, MIN_INTERVAL,
+    DeleteConnectorQuery, ImportPatch, ImportSettings, LogEntry, LogKind, LogLevel, LogQuery,
+    NewConnector, SyncReport, SyncTrigger, WebhookAccepted, DEFAULT_INTERVAL,
+    DEFAULT_LANGFUSE_HOST, DEFAULT_REQUESTS_PER_MINUTE, FAILING_AFTER, IMPORT_FOLDER, MAX_INTERVAL,
+    MAX_REQUESTS_PER_MINUTE, MIN_INTERVAL,
 };
 use vigily_api::evals::{Alert, AlertKind, Severity};
 use vigily_api::notifications::SecretInput;
@@ -139,6 +143,8 @@ impl ConnectorRecord {
                 interval: DEFAULT_INTERVAL,
                 resolve: false,
                 prompts: Vec::new(),
+                import: ImportSettings::default(),
+                max_requests_per_minute: DEFAULT_REQUESTS_PER_MINUTE,
             },
             env: BTreeMap::new(),
             created_at: 0,
@@ -361,6 +367,9 @@ async fn status_view(state: &AppState, c: &ConnectorRecord) -> Result<ConnectorS
     let rec = status_record(&*state.records, &c.id).await?;
     let mut s = rec.status;
     s.prompts = imported_prompts(&*state.records, c).await?.len() as u32;
+    s.imports = crate::langfuse_import::state_of(state, &c.id)
+        .await
+        .map(|i| i.progress());
     if !c.enabled {
         s.state = ConnectorState::Disabled;
         s.next_sync_at = None;
@@ -474,6 +483,55 @@ fn check_filter(globs: &[String]) -> Result<Vec<String>, ApiError> {
         return Err(bad("a prompts pattern is at most 200 characters"));
     }
     Ok(out)
+}
+
+fn check_requests_per_minute(n: u32) -> Result<u32, ApiError> {
+    if !(1..=MAX_REQUESTS_PER_MINUTE).contains(&n) {
+        return Err(bad(format!(
+            "max_requests_per_minute must be 1 to {MAX_REQUESTS_PER_MINUTE}; Langfuse Cloud allows \
+             30 a minute on Hobby, 100 on Core and 1 000 on Pro"
+        )));
+    }
+    Ok(n)
+}
+
+/// Checks import settings: scores need traces, and a project is a short name.
+fn check_import(i: ImportSettings) -> Result<ImportSettings, ApiError> {
+    if i.scores && !i.traces {
+        return Err(bad(
+            "import.scores needs import.traces: scores are imported for imported traces",
+        ));
+    }
+    if let Some(p) = &i.project {
+        if p.trim().is_empty() || p.chars().count() > 256 || p.chars().any(char::is_control) {
+            return Err(bad(
+                "import.project must be a project name (1 to 256 characters)",
+            ));
+        }
+    }
+    Ok(ImportSettings {
+        project: i.project.map(|p| p.trim().to_string()),
+        ..i
+    })
+}
+
+fn patch_import(mut i: ImportSettings, p: &ImportPatch) -> Result<ImportSettings, ApiError> {
+    if let Some(x) = p.prompts {
+        i.prompts = x;
+    }
+    if let Some(x) = p.traces {
+        i.traces = x;
+    }
+    if let Some(x) = p.scores {
+        i.scores = x;
+    }
+    if let Some(x) = p.payloads {
+        i.payloads = x;
+    }
+    if let Some(x) = &p.project {
+        i.project = Some(x.clone()).filter(|x| !x.trim().is_empty());
+    }
+    check_import(i)
 }
 
 fn check_env_name(v: &str) -> Result<(), ApiError> {
@@ -630,8 +688,9 @@ async fn get_log(
 }
 
 const NEW_SHAPE: &str = "{\"name\", \"kind\"?: \"langfuse\", \"enabled\"?, \"host\"?, \
-\"public_key\", \"interval\"?, \"resolve\"?, \"prompts\"?: [\"glob\"], \"secrets\": \
-{\"secret_key\": {\"value\"} | {\"env\"}, \"webhook_secret\"?: ...}}";
+\"public_key\", \"interval\"?, \"resolve\"?, \"prompts\"?: [\"glob\"], \"import\"?: \
+{\"prompts\", \"traces\", \"scores\", \"payloads\", \"project\"}, \"max_requests_per_minute\"?, \
+\"secrets\": {\"secret_key\": {\"value\"} | {\"env\"}, \"webhook_secret\"?: ...}}";
 
 async fn create(
     State(s): State<Arc<AppState>>,
@@ -647,6 +706,11 @@ async fn create(
         interval: check_interval(req.interval.unwrap_or(DEFAULT_INTERVAL))?,
         resolve: req.resolve,
         prompts: check_filter(&req.prompts)?,
+        import: check_import(req.import.clone().unwrap_or_default())?,
+        max_requests_per_minute: check_requests_per_minute(
+            req.max_requests_per_minute
+                .unwrap_or(DEFAULT_REQUESTS_PER_MINUTE),
+        )?,
     };
     check_secret_fields(req.kind, &req.secrets)?;
     for (field, required) in req.kind.secret_fields() {
@@ -706,7 +770,7 @@ async fn update(
     let req: ConnectorPatch = secret_body(
         &bytes,
         "{\"enabled\"?, \"host\"?, \"public_key\"?, \"interval\"?, \"resolve\"?, \"prompts\"?, \
-         \"secrets\"?}",
+         \"import\"?, \"max_requests_per_minute\"?, \"secrets\"?}",
     )?;
     let mut c = found(&s, &id).await?;
     if let Ok(Renaming { name: Some(n) }) = serde_json::from_slice::<Renaming>(&bytes) {
@@ -731,6 +795,12 @@ async fn update(
     }
     if let Some(p) = &req.prompts {
         c.settings.prompts = check_filter(p)?;
+    }
+    if let Some(i) = &req.import {
+        c.settings.import = patch_import(c.settings.import.clone(), i)?;
+    }
+    if let Some(n) = req.max_requests_per_minute {
+        c.settings.max_requests_per_minute = check_requests_per_minute(n)?;
     }
     if let Some(e) = req.enabled {
         c.enabled = e;
@@ -785,6 +855,7 @@ async fn remove(
     let mut keys = vec![
         format!("{PREFIX}{}", c.id),
         format!("{STATUS_PREFIX}{}", c.id),
+        crate::langfuse_import::state_key(&c.id),
     ];
     for prefix in [LOG_PREFIX, CONFLICT_PREFIX, EVENT_PREFIX] {
         keys.extend(s.records.keys(&format!("{prefix}{}/", c.id)).await?);
@@ -887,6 +958,9 @@ pub async fn run(
     t.labels += counts.labels;
     t.deleted += counts.deleted;
     t.conflicts += counts.conflicts;
+    t.traces += counts.traces;
+    t.spans += counts.spans;
+    t.scores += counts.scores;
     // Only a full sync sees every prompt the source has.
     if full && result.is_ok() {
         t.prompts = counts.prompts;
@@ -952,13 +1026,21 @@ pub async fn run(
             None,
             format!(
                 "{} sync: {} prompts listed, {} new versions, {} label changes, {} versions \
-                 deleted upstream, {} new conflicts",
+                 deleted upstream, {} new conflicts{}",
                 if report.full { "full" } else { "incremental" },
                 n.prompts,
                 n.versions,
                 n.labels,
                 n.deleted,
-                n.conflicts
+                n.conflicts,
+                if c.settings.import.traces {
+                    format!(
+                        "; {} generations imported ({} new traces), {} scores",
+                        n.spans, n.traces, n.scores
+                    )
+                } else {
+                    String::new()
+                }
             ),
         )
         .await;

@@ -217,7 +217,7 @@ pub struct SegmentDrift {
 pub const MIN_SEGMENT: usize = 20;
 
 /// One bin or category of a distribution comparison, as shares of each sample.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Bin {
     pub label: String,
     pub baseline: f64,
@@ -233,7 +233,7 @@ pub enum Level {
 }
 
 /// The data-drift verdict for one feature of one run.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FeatureDrift {
     pub feature: String,
     pub kind: String,

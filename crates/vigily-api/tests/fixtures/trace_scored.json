@@ -1,0 +1,92 @@
+{
+  "trace": {
+    "id": "b0000",
+    "name": "answer",
+    "root": "b0000s",
+    "run_id": null,
+    "eval_item": null,
+    "project": null,
+    "start_time": 1796520388631850,
+    "end_time": 1796520388632350,
+    "status": "ok",
+    "spans": 1,
+    "errors": 0,
+    "llm_calls": 1,
+    "input_tokens": 100,
+    "output_tokens": 30,
+    "cached_tokens": 0,
+    "cost": null,
+    "unpriced": 1,
+    "currency": "USD",
+    "models": [
+      "example-model"
+    ],
+    "prompts": [
+      {
+        "name": "support/answer",
+        "version": 2
+      }
+    ],
+    "payloads": "truncated",
+    "chunks": 1,
+    "run_name": null,
+    "duration_us": 500
+  },
+  "spans": [
+    {
+      "span_id": "b0000s",
+      "parent_id": null,
+      "name": "answer",
+      "kind": "llm",
+      "start_time": 1796520388631850,
+      "end_time": 1796520388632350,
+      "status": "unset",
+      "error": null,
+      "attributes": {},
+      "model": "example-model",
+      "provider": null,
+      "input": [
+        {
+          "role": "user",
+          "content": "Synthetic question"
+        }
+      ],
+      "output": "I can't help with that request.",
+      "usage": {
+        "input_tokens": 100,
+        "output_tokens": 30,
+        "cached_tokens": null
+      },
+      "cost": null,
+      "payloads": "truncated",
+      "prompt": {
+        "name": "support/answer",
+        "version": 2
+      },
+      "descriptors": {
+        "output_tokens": 30,
+        "refusal": 1,
+        "json_valid": 0,
+        "schema_valid": 0,
+        "tool_calls": 0,
+        "tool_mix": "none"
+      }
+    }
+  ],
+  "max_field_bytes": 4096,
+  "scores": [
+    {
+      "id": "s_a729bda5a9e32e2df83c48fb61971c1c",
+      "trace_id": "b0000",
+      "name": "helpfulness",
+      "data_type": "numeric",
+      "value": 0.5,
+      "source": "api",
+      "at": 1796520388645779,
+      "prompt": {
+        "name": "support/answer",
+        "version": 2
+      }
+    }
+  ]
+}

@@ -791,7 +791,7 @@ fn static_explanation(checks: &[DriftCheck]) -> Vec<(DriftLevel, String)> {
             DriftCheck::Text(t) => {
                 lines.extend(t.messages.iter().map(|m| (m.level, message_sentence(m))))
             }
-            DriftCheck::Behaviour(_) | DriftCheck::Other => {}
+            DriftCheck::Behaviour(_) | DriftCheck::Outputs(_) | DriftCheck::Other => {}
         }
     }
     // Stable: within a level, structure before text before parameters.
@@ -844,13 +844,19 @@ fn behaviour_explanation(checks: &[DriftCheck]) -> Vec<String> {
         let DriftCheck::Behaviour(b) = c else {
             continue;
         };
+        let traces = b.source == BehaviourSource::Traces;
+        let unit = if traces {
+            "scored traces after the move"
+        } else {
+            "matched items"
+        };
         for x in &b.scores {
             let adjusted = x
                 .p_adjusted
                 .map(|p| format!(" (p {} adjusted)", p_text(p)))
                 .unwrap_or_default();
             let line = format!(
-                "{} {} from {:.3} to {:.3} on {} matched items{adjusted}.",
+                "{} {} from {:.3} to {:.3} on {} {unit}{adjusted}.",
                 x.score,
                 moved(x.verdict, x.delta),
                 x.from,
@@ -892,10 +898,49 @@ fn behaviour_explanation(checks: &[DriftCheck]) -> Vec<String> {
         }
         if b.verdict == BehaviourVerdict::NoChange {
             let n = b.scores.iter().map(|x| x.n).max().unwrap_or(0);
-            other.push(format!("No score changed on {n} matched items."));
+            other.push(format!("No score changed on {n} {unit}."));
+        }
+        if traces {
+            other.push(crate::prompt_traces::OBSERVATIONAL.to_string());
         }
     }
     regressed.into_iter().chain(improved).chain(other).collect()
+}
+
+/// The explanation lines of the output-descriptor checks: descriptors that drifted, then those
+/// that moved moderately.
+fn outputs_explanation(checks: &[DriftCheck]) -> Vec<String> {
+    let mut lines: Vec<(u8, String)> = Vec::new();
+    for c in checks {
+        let DriftCheck::Outputs(o) = c else {
+            continue;
+        };
+        for f in &o.features {
+            let rank = match f.level {
+                crate::drift::Level::Drift => 2,
+                crate::drift::Level::Moderate => 1,
+                crate::drift::Level::Stable => continue,
+            };
+            let measure = match (f.psi, f.js) {
+                (Some(p), _) => format!("PSI {p:.2}"),
+                (None, Some(j)) => format!("Jensen–Shannon {j:.2}"),
+                _ => "shifted".into(),
+            };
+            let adjusted = f
+                .p_adjusted
+                .map(|p| format!(", p {} adjusted", p_text(p)))
+                .unwrap_or_default();
+            lines.push((
+                rank,
+                format!(
+                    "Outputs: {} shifted ({measure}{adjusted}) on {} outputs after the move.",
+                    f.feature, f.n_current
+                ),
+            ));
+        }
+    }
+    lines.sort_by_key(|l| std::cmp::Reverse(l.0));
+    lines.into_iter().map(|l| l.1).collect()
 }
 
 /// The one-line summary: `support/answer v7 → v8 (production): major change; variable {{tone}}
@@ -958,7 +1003,14 @@ pub fn finish(d: &mut PromptDrift) {
         _ => None,
     }));
     let statics = static_explanation(&d.checks);
-    let behaviour = behaviour_explanation(&d.checks);
+    let mut behaviour = behaviour_explanation(&d.checks);
+    // Descriptor shifts follow the scores' findings, before the static ones.
+    let outputs = outputs_explanation(&d.checks);
+    let at = behaviour
+        .iter()
+        .position(|l| !l.contains(" fell ") && !l.contains(" rose "))
+        .unwrap_or(behaviour.len());
+    behaviour.splice(at..at, outputs);
     let top = statics.first().map(|l| l.1.as_str());
     d.summary = summary_line(
         &d.name,
@@ -1013,6 +1065,31 @@ pub fn with_pair(mut d: PromptDrift, pair: &str) -> PromptDrift {
         finish(&mut d);
     }
     d
+}
+
+/// The verdict with production evidence from traces (replacing any it had): the behavioural
+/// check from scores and the output-descriptor check. Evidence from eval runs stays.
+pub fn with_traces(
+    mut d: PromptDrift,
+    behaviour: Option<BehaviourCheck>,
+    outputs: Option<OutputsCheck>,
+) -> PromptDrift {
+    d.checks.retain(|c| match c {
+        DriftCheck::Behaviour(b) => b.source != BehaviourSource::Traces,
+        DriftCheck::Outputs(_) => false,
+        _ => true,
+    });
+    d.checks.extend(behaviour.map(DriftCheck::Behaviour));
+    d.checks.extend(outputs.map(DriftCheck::Outputs));
+    finish(&mut d);
+    d
+}
+
+/// Whether a verdict holds behavioural evidence from eval runs.
+pub fn has_eval_evidence(d: &PromptDrift) -> bool {
+    d.checks
+        .iter()
+        .any(|c| matches!(c, DriftCheck::Behaviour(b) if b.source == BehaviourSource::Evals))
 }
 
 /// The verdict with `checks` as its behavioural evidence (replacing any it had).
@@ -1408,17 +1485,16 @@ pub async fn compare_cached(
         }
     }
     let mut d = verdict(a, b, pair, t, crate::store::now_micros());
-    // New thresholds change the static checks only: the evaluations stay.
-    let kept: Vec<BehaviourCheck> = old
+    // New thresholds change the static checks only: the evaluations and production evidence
+    // stay.
+    let kept: Vec<DriftCheck> = old
         .into_iter()
         .flat_map(|o| o.checks)
-        .filter_map(|c| match c {
-            DriftCheck::Behaviour(b) => Some(b),
-            _ => None,
-        })
+        .filter(|c| matches!(c, DriftCheck::Behaviour(_) | DriftCheck::Outputs(_)))
         .collect();
     if !kept.is_empty() {
-        d = with_behaviour(d, kept);
+        d.checks.extend(kept);
+        finish(&mut d);
     }
     store(rs, &d).await?;
     Ok(d)

@@ -29,6 +29,18 @@ decides what is stored of inputs and outputs (full, truncated to 4 KiB per field
 metadata only) and computes cost from its price table. Its payload policy is applied before a span
 leaves the process (or goes to the spool), and :func:`set_redactor` changes or drops spans before
 they are queued.
+
+:func:`score` attaches a score to a finished trace: user feedback, a judge's grade, a check's
+verdict. Scores of traces that used a prompt version and belong to no run are production evidence:
+when a watched label moves between two versions that no eval run compares, the engine compares
+their scores before and after the move.
+
+.. code-block:: python
+
+    prompt = vigily.prompts.get("support/answer")
+    with vigily.trace("answer", kind="llm", prompt=prompt) as span:
+        ...
+    vigily.tracing.score(span, "helpfulness", 0.8)
 """
 
 from __future__ import annotations
@@ -54,6 +66,7 @@ __all__ = [
     "current_span",
     "export",
     "flush",
+    "score",
     "set_redactor",
     "trace",
     "usage_from",
@@ -195,6 +208,43 @@ def export(spans: list[dict[str, Any]]) -> None:
     the spans :func:`trace` records."""
     for d in spans:
         _queue(dict(d))
+
+
+def score(
+    trace: str | Span,
+    name: str,
+    value: float | bool | str,
+    *,
+    span: str | Span | None = None,
+    id: str | None = None,
+    at: float | None = None,
+    timeout: float | None = 10.0,
+) -> dict[str, int]:
+    """Scores a trace and returns what the engine stored (``accepted``, and ``linked`` when the
+    score counts toward the trace's prompt version). ``trace`` is a trace id or a span of it;
+    ``value`` a number, ``True``/``False``, or a category (a string); ``span`` the span the score is
+    about. A score with the same ``id`` replaces the earlier one; without an ``id``, the trace's
+    earlier score of the same name on the same span is replaced. ``at`` is when it was given
+    (seconds since the epoch; now by default).
+
+    Queued spans are sent first (waiting at most ``timeout`` seconds), so the trace is stored and
+    the score is linked to the prompt version it used. Needs the ``ingest`` scope."""
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("a score must be a finite number, True or False, or a category")
+    if not isinstance(value, (bool, int, float, str)):
+        raise TypeError("a score must be a number, True or False, or a category (a string)")
+    trace_id = trace.trace_id if isinstance(trace, Span) else str(trace)
+    body: dict[str, Any] = {"trace_id": trace_id, "name": name, "value": value}
+    if span is not None:
+        body["span_id"] = span.span_id if isinstance(span, Span) else str(span)
+    if id is not None:
+        body["id"] = id
+    if at is not None:
+        body["at"] = int(at * 1_000_000)
+    run_id = trace.run_id if isinstance(trace, Span) else None
+    flush(timeout)
+    report = _connection(run_id).call("POST", "/api/v1/traces/scores", {"scores": [body]})
+    return {"accepted": int(report.get("accepted", 0)), "linked": int(report.get("linked", 0))}
 
 
 def _queue(d: dict[str, Any], fresh: Callable[[], dict[str, Any]] | None = None) -> None:

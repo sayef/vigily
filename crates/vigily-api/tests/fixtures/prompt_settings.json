@@ -14,6 +14,8 @@
   ],
   "cumulative_days": 30,
   "window": 7,
+  "trace_window_days": 7,
+  "min_traces": 50,
   "prompts": {
     "support/answer": {
       "thresholds": {
