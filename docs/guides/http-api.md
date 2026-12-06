@@ -461,15 +461,18 @@ langfuse`:
 | Langfuse | vigily |
 |---|---|
 | `traceId`, `id`, `parentObservationId` | trace, span and parent ids `lf_<id>` (an id that is not 1 to 61 letters, digits, `-` or `_` becomes `lf_` and its 128-bit FNV-1a hash) |
-| `name`, `startTime`, `endTime` | name, start and end (`latency` from `metrics`, in seconds, when `endTime` is missing) |
+| `name`, `startTime`, `endTime` | name, start and end (start plus `latency` from `metrics` only when `endTime` is absent) |
 | `model` (or `providedModelName`) | `model`, priced from the engine's price table |
 | `usageDetails` (or `usage`) | `usage`: input, output and cached tokens |
 | `totalCost` (or `costDetails.total`) | attribute `langfuse.cost` |
-| `timeToFirstToken` (`metrics`, seconds; else `completionStartTime`) | attribute `langfuse.time_to_first_token_ms` |
+| `completionStartTime` − `startTime` (else `timeToFirstToken` from `metrics`) | attribute `langfuse.time_to_first_token_ms` |
 | `level: ERROR`, `statusMessage` | status `error` and its message |
 | `promptName`, `promptVersion` | `prompt: {name: "langfuse/<connector>/<promptName>", version}` |
 | `modelParameters`, `metadata`, `environment` | attributes `gen_ai.request.<key>`, `langfuse.metadata.<key>`, `langfuse.environment` |
 | `input`, `output` | only with `import.payloads` |
+
+The timestamps are preferred because their unit is unambiguous. Langfuse does not document the
+unit of `latency` and `timeToFirstToken`; when vigily falls back to them, it assumes seconds.
 
 Imported spans pass the same ingest as spans sent to vigily: the [payload policy](tracing.md) of
 `import.project` (without one, the strictest configured policy, as for any trace whose project is

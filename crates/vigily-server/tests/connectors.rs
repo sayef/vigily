@@ -401,7 +401,8 @@ fn not_found() -> Response {
 }
 
 /// Observations of `type` in the window; inputs and outputs only when `fields` asks for `io`, and
-/// latency and time to first token only when it asks for `metrics` (the v1 endpoint has no
+/// `completionStartTime` only when it asks for `time`, and latency and time to first token only
+/// when it asks for `metrics` (the v1 endpoint has no
 /// `fields` and always answers them).
 fn observation_rows(m: &Mock, q: &BTreeMap<String, String>, v2: bool) -> Vec<Value> {
     let group = |g: &str| {
@@ -409,7 +410,7 @@ fn observation_rows(m: &Mock, q: &BTreeMap<String, String>, v2: bool) -> Vec<Val
             .get("fields")
             .is_some_and(|f| f.split(',').any(|x| x == g))
     };
-    let (io, metrics) = (group("io"), group("metrics"));
+    let (io, time, metrics) = (group("io"), group("time"), group("metrics"));
     in_window(
         &m.observations,
         q,
@@ -426,6 +427,9 @@ fn observation_rows(m: &Mock, q: &BTreeMap<String, String>, v2: bool) -> Vec<Val
             m.remove("output");
         }
         // Fields of a group not requested are absent, not null.
+        if !time {
+            m.remove("completionStartTime");
+        }
         if !metrics {
             m.remove("latency");
             m.remove("timeToFirstToken");
@@ -504,7 +508,9 @@ fn generation(
     json!({
         "id": id, "traceId": trace, "type": "GENERATION", "name": "answer",
         "startTime": iso(start), "endTime": iso(start + 800_000),
-        "latency": 0.8, "timeToFirstToken": 0.2,
+        "completionStartTime": iso(start + 300_000),
+        // A different value than the timestamps give, so a test sees which one was used.
+        "latency": 0.9, "timeToFirstToken": 0.2,
         "model": "example-model", "modelParameters": {"temperature": 0.2},
         "usageDetails": {"input": 120, "output": 24, "total": 144},
         "costDetails": {"total": 0.0012}, "totalCost": 0.0012,
@@ -1727,6 +1733,10 @@ fn traffic(m: &mut Mock, now: i64) {
     );
     failed["level"] = json!("ERROR");
     failed["statusMessage"] = json!("TimeoutError: the provider did not answer");
+    // Without timestamps beyond the start: the `metrics` fields are the fallback.
+    for k in ["endTime", "completionStartTime"] {
+        failed.as_object_mut().unwrap().remove(k);
+    }
     m.observations.push(failed);
     let mut span = generation("s1", "t1", None, now - 5 * HOUR, ok("x"));
     span["type"] = json!("SPAN");
@@ -1880,8 +1890,8 @@ async fn traces_and_scores_import_within_the_request_budget_and_once() {
     assert_eq!(g1["attributes"]["langfuse.cost"], 0.0012);
     assert_eq!(g1["attributes"]["gen_ai.request.temperature"], 0.2);
     assert_eq!(g1["attributes"]["langfuse.metadata.tenant"], "example");
-    // From `metrics`, which the import asks for.
-    assert_eq!(g1["attributes"]["langfuse.time_to_first_token_ms"], 200.0);
+    // From the timestamps, which win over the `metrics` fields.
+    assert_eq!(g1["attributes"]["langfuse.time_to_first_token_ms"], 300.0);
     let names: Vec<&str> = t1["scores"]
         .as_array()
         .unwrap()
@@ -1909,6 +1919,13 @@ async fn traces_and_scores_import_within_the_request_budget_and_once() {
         t8["spans"][0]["error"],
         "TimeoutError: the provider did not answer"
     );
+    // Seconds assumed: 0.9 s of latency, 0.2 s to the first token.
+    let e1 = &t8["spans"][0];
+    assert_eq!(
+        e1["end_time"].as_i64().unwrap() - e1["start_time"].as_i64().unwrap(),
+        900_000
+    );
+    assert_eq!(e1["attributes"]["langfuse.time_to_first_token_ms"], 200.0);
     // A generation without a prompt and one older than the backfill are not imported.
     for missing in ["lf_t6", "lf_t7"] {
         let (s, _) = admin(&app, "GET", &format!("/api/v1/traces/{missing}"), None).await;

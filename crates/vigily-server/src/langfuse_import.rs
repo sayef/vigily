@@ -18,8 +18,12 @@
 //! |--------------------------------------------|-----------------------------------------------|
 //! | `traceId`, `id`, `parentObservationId`     | trace, span and parent ids, `lf_<id>`         |
 //! | `name`, `startTime`, `endTime`             | name, start and end                           |
-//! | `latency` (`metrics`, seconds)             | the end, when `endTime` is missing            |
-//! | `timeToFirstToken` (`metrics`, seconds)    | attribute `langfuse.time_to_first_token_ms`   |
+//! | `latency` (`metrics`)                      | the end, only when `endTime` is absent        |
+//! | `completionStartTime` − `startTime`        | attribute `langfuse.time_to_first_token_ms`   |
+//! | `timeToFirstToken` (`metrics`)             | the same, only when `completionStartTime` is absent |
+//!
+//! The timestamps win because their unit is unambiguous. Langfuse does not document the unit of
+//! `latency` and `timeToFirstToken`; the fallbacks assume seconds.
 //! | `model` (or `providedModelName`)           | model; vigily prices it from its price table  |
 //! | `usageDetails` (or `usage`)                | input, output and cached tokens               |
 //! | `totalCost` (or `costDetails.total`)       | attribute `langfuse.cost`                     |
@@ -261,12 +265,14 @@ fn to_span(c: &ConnectorRecord, v: &Value) -> Mapped {
     if let Some(e) = str_of(o, &["environment"]) {
         attributes.insert("langfuse.environment".into(), Value::String(e.into()));
     }
-    // `timeToFirstToken` (the `metrics` group, seconds), else from `completionStartTime`.
-    let ttft_ms = num_of(o, &["timeToFirstToken"])
-        .filter(|s| s.is_finite())
-        .map(|s| s * 1000.0)
+    // Time to first token from the timestamps (the `time` group), else `timeToFirstToken` (the
+    // `metrics` group). Langfuse does not document that field's unit; seconds is assumed.
+    let ttft_ms = micros(o.get("completionStartTime"))
+        .map(|first| (first - start) as f64 / 1000.0)
         .or_else(|| {
-            micros(o.get("completionStartTime")).map(|first| (first - start) as f64 / 1000.0)
+            num_of(o, &["timeToFirstToken"])
+                .filter(|s| s.is_finite())
+                .map(|s| s * 1000.0)
         });
     if let Some(ms) = ttft_ms {
         attributes.insert(
@@ -274,7 +280,8 @@ fn to_span(c: &ConnectorRecord, v: &Value) -> Mapped {
             Value::from(ms.max(0.0)),
         );
     }
-    // `latency` (the `metrics` group, seconds) gives the end when `endTime` is missing.
+    // The end from `endTime`, else start plus `latency` (the `metrics` group). Langfuse does not
+    // document that field's unit; seconds is assumed.
     let end_time = micros(o.get("endTime")).or_else(|| {
         num_of(o, &["latency"])
             .filter(|s| s.is_finite() && *s >= 0.0)
@@ -693,12 +700,23 @@ mod tests {
             panic!()
         };
         assert_eq!(s.output, Some(json!("Answer A")));
-        // The `metrics` group: time to first token wins over `completionStartTime`, and the
-        // latency gives the end when `endTime` is absent. Without the group, neither is there.
-        let mut metrics = obs.clone();
-        metrics["timeToFirstToken"] = json!(0.25);
-        metrics["latency"] = json!(2.0);
-        metrics.as_object_mut().unwrap().remove("endTime");
+        // Timestamps win over the `metrics` group, whose unit is assumed to be seconds.
+        let mut both = obs.clone();
+        both["timeToFirstToken"] = json!(0.25);
+        both["latency"] = json!(2.0);
+        let Mapped::Span(s) = to_span(&c, &both) else {
+            panic!()
+        };
+        assert_eq!(
+            s.attributes["langfuse.time_to_first_token_ms"],
+            json!(300.0)
+        );
+        assert_eq!(s.end_time, Some(1_795_168_801_500_000));
+        // Without the timestamps, the `metrics` fields are the fallback.
+        let mut metrics = both.clone();
+        for k in ["endTime", "completionStartTime"] {
+            metrics.as_object_mut().unwrap().remove(k);
+        }
         let Mapped::Span(s) = to_span(&c, &metrics) else {
             panic!()
         };
@@ -707,6 +725,7 @@ mod tests {
             json!(250.0)
         );
         assert_eq!(s.end_time, Some(1_795_168_802_000_000));
+        // Without either, neither is there.
         let mut bare = metrics.clone();
         for k in ["timeToFirstToken", "latency", "completionStartTime"] {
             bare.as_object_mut().unwrap().remove(k);
