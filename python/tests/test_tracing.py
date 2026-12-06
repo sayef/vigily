@@ -4,11 +4,12 @@ import subprocess
 import sys
 import textwrap
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 import vigily
-from vigily import Dataset, Run, evaluate, evaluators, tracing
+from vigily import Dataset, Run, _sender, evaluate, evaluators, tracing
 
 
 class Collector:
@@ -362,4 +363,14 @@ def test_refused_batches_do_not_echo_the_response(capsys):
     tracing.flush()
     err = capsys.readouterr().err
     assert "HTTP 400" in err and "user@example.com" not in err
+    # The refused span is lost on purpose, and process exit reports it. End this sender here,
+    # as exit would, so the summary is checked rather than printed after the session.
+    s = _sender.existing_sender(tracing._connection(None))
+    assert s is not None
+    s.begin_exit()
+    s.finish_exit(time.monotonic() + 5)
+    with _sender._registry_lock:
+        del _sender._senders[s.conn.key]
+    err = capsys.readouterr().err
+    assert f"1 spans sent to {s.conn.describe()} could not be stored or spooled" in err, err
     server.shutdown()
