@@ -40,8 +40,10 @@ With `--env`, the engine stores only the variable's name and reads `LANGFUSE_SEC
 own environment on every sync.
 
 The name (`team` here) is fixed once the connector exists: it becomes the folder of the imported
-prompts. The engine syncs the connector within a minute and then every five minutes; `vigily
-connectors sync team` syncs it now and prints what it imported:
+prompts. Adding a connector syncs it at once and prints the result after `First sync:`, so a wrong
+key or host shows up straight away. If that sync fails, the command exits with 1 but the connector
+stays added: fix it with `vigily connectors edit team`. After that the engine syncs it every five
+minutes, and `vigily connectors sync team` syncs it now and prints what it imported:
 
 ```text
 $ vigily connectors sync team
@@ -67,10 +69,10 @@ check that protects notification webhooks. When Langfuse runs on the server's ow
 
 | Flag | Meaning | Default |
 |---|---|---|
-| `--interval` | How often to poll: 60 seconds to 24 hours, written `300`, `90s`, `5m` or `1h` | `5m` |
+| `--interval` | How often to poll: 60 seconds to 24 hours, written `300`, `90s`, `5m`, `1h` or `1d` | `5m` |
 | `--prompt` | Import only prompts whose Langfuse name matches this glob (`*` any characters, `?` one); repeat for several | every prompt |
 | `--resolve true` | Also keep each version's resolved template, with prompt references inlined | `false` |
-| `--disabled` | Add it switched off: it neither polls nor accepts webhooks | on |
+| `--disabled` | Add it switched off: it neither syncs, polls nor accepts webhooks | on |
 
 `vigily connectors edit team` changes any of them later, and `--enable` or `--disable` switches the
 connector on or off. Settings → Connectors in the web app does the same, and shows the status and

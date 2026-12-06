@@ -205,13 +205,29 @@ behavioural verdict first, the static alert is dropped, since the verdict says m
 ends without one lets it go out.
 
 Each version starts the schedule once: moving a label to a version that already had its run starts
-nothing. The first version has nothing to be compared with and starts nothing, and a schedule that
-is still running when a version arrives is not started again for it. Evaluate those versions
-yourself, so the next version has a baseline:
+nothing. The first version has nothing to be compared with, so it starts nothing and is recorded as
+`first_version`. Evaluate it yourself, so the next version has a baseline:
 
 ```bash
 VIGILY_PROMPT=support/answer@1 python evals/support_answer.py
 ```
+
+A schedule runs one version at a time. When a version arrives while the schedule is still running
+(or waiting to retry), the version is `pending` and starts as soon as that run ends. Each schedule
+keeps one pending version per prompt, and the newest change wins: a later version, or a watched
+label moving elsewhere, takes the slot, and the version it replaces becomes `superseded`. A
+superseded version is never evaluated by the schedule; its held static alert goes out within half a
+minute and says which version took its place. Moving a watched label back to it queues it again.
+Pending versions survive an engine restart. A version whose schedule is disabled or removed is
+`not_started`.
+
+`vigily prompts push` prints the state, and `vigily prompts history` shows it in a LINKED column:
+
+```text
+Linked schedules (first_version): No earlier version to compare, so no linked schedule started.
+```
+
+The API reports it per version in the `linked` field of `GET /api/v1/prompts/{name}/versions`.
 
 ## Prompt drift
 

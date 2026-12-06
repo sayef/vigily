@@ -17,7 +17,7 @@ used. Each new version, and each move of a watched label, gets a verdict:
 
 `vigily prompts diff` prints a verdict and exits non-zero on a moderate or major change, so CI can
 gate on it, and changes that matter send a `prompt_drift` alert. A schedule can name the prompt it
-evaluates and then runs once for every new version. Prompts kept in Langfuse are imported read-only
+evaluates and then runs for each new version; while it is busy, the newest version waits its turn. Prompts kept in Langfuse are imported read-only
 by a connector, with an optional import of their generations and scores. The web app has a
 **Prompts** page, a side-by-side diff, and Settings → Connectors and → Prompts. See
 [Prompts](prompts.md) and [Connecting Langfuse](langfuse.md).

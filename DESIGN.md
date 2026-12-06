@@ -577,6 +577,16 @@ A schedule linked to a prompt starts once per version with `VIGILY_PROMPT=name@N
 the static alert is held; a behavioural verdict that arrives first drops it, since it says more,
 and runs that end without one (or a day passing) release it.
 
+A schedule never overlaps itself, so a version that arrives while it runs waits in a pending slot,
+one per schedule and prompt. I chose "newest change wins": a later version takes the slot and the
+one it replaces is recorded as superseded, with its held alert released and a note naming the
+version that took its place. Evaluating every version in turn would let a burst of pushes queue
+unbounded work, and anyone who can push a prompt (an ingest token, or edit access to a connected
+Langfuse project) could use that to run an admin-defined command as often as they liked. With one
+slot, pushes can start at most one more run than the schedule would make anyway. Slots and the
+per-version records live in storage, so a restart loses nothing; the first version, with nothing
+to compare, is recorded as such rather than silently skipped.
+
 ### Langfuse
 
 A connector imports a Langfuse project's prompts as read-only prompts named
