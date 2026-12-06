@@ -409,3 +409,16 @@ fn a_short_secret_key_is_refused() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("VIGILY_SECRET_KEY is shorter"));
 }
+
+#[test]
+fn sigterm_right_after_ready_stops_the_engine_cleanly() {
+    // Whoever waits for ready (a test, a supervisor, `docker stop`) may stop the engine at once;
+    // the SIGTERM handler must already be listening then.
+    let s = Setup::new();
+    for _ in 0..10 {
+        let mut engine = s.spawn();
+        s.ready(engine.id());
+        let status = terminate(&mut engine);
+        assert!(status.success(), "{status:?}");
+    }
+}

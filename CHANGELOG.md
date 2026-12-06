@@ -21,6 +21,8 @@ All notable changes to vigily are documented here. The format follows
   the run.
 - A cron fire is skipped as an overlap while a run started by hand or for a prompt version is in
   progress. Before, the scheduler only saw its own runs and could start a second one alongside.
+- The engine listens for SIGTERM before it reports ready, so a stop sent right after start (by a
+  supervisor, `docker stop` or a test) shuts it down gracefully instead of killing it.
 
 ## [0.1.0-beta.3](https://github.com/sayef/vigily/releases/tag/v0.1.0-beta.3) - 2026-12-06
 
