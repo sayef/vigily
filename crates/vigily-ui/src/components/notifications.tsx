@@ -27,7 +27,7 @@ export function useCanAdmin(): { admin: boolean; known: boolean } {
   return { admin: !!me.data?.scopes.includes("admin"), known: !!me.data };
 }
 
-/** The settings pages: General and Notifications. */
+/** The settings pages: General, Notifications, Connectors and Prompts. */
 export function SettingsNav() {
   const link = ({ isActive }: { isActive: boolean }) =>
     cn(
@@ -35,12 +35,18 @@ export function SettingsNav() {
       isActive ? "font-bold text-foreground underline decoration-2" : "text-muted-foreground hover:text-foreground",
     );
   return (
-    <nav aria-label="Settings" className="mb-3 flex gap-x-[18px]">
+    <nav aria-label="Settings" className="mb-3 flex flex-wrap gap-x-[18px]">
       <NavLink to="/settings" end className={link}>
         General
       </NavLink>
       <NavLink to="/settings/notifications" className={link}>
         Notifications
+      </NavLink>
+      <NavLink to="/settings/connectors" className={link}>
+        Connectors
+      </NavLink>
+      <NavLink to="/settings/prompts" className={link}>
+        Prompts
       </NavLink>
     </nav>
   );

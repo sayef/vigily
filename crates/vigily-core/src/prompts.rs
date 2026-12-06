@@ -36,10 +36,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value};
 use unicode_normalization::UnicodeNormalization;
 use vigily_api::prompts::{
-    check_label, check_name, ChatEntry, LineChanges, LinkedRun, NewPromptVersion, Prompt,
-    PromptAction, PromptEvent, PromptLink, PromptLinks, PromptQuery, PromptSource, PromptSuite,
-    PromptSuiteRun, PromptVersion, PromptVersionSummary, PromptVersions, PromptsQuery, Template,
-    VersionLinks, DEFAULT_LABEL, PROMPT_PARAM,
+    check_label, check_name, ChatEntry, LineChanges, LinkCounts, LinkedRun, NewPromptVersion,
+    Prompt, PromptAction, PromptEvent, PromptLink, PromptLinks, PromptQuery, PromptSource,
+    PromptSuite, PromptSuiteRun, PromptVersion, PromptVersionSummary, PromptVersions, PromptsQuery,
+    Template, VersionLinks, DEFAULT_LABEL, PROMPT_PARAM,
 };
 
 use crate::catalog::{RunEntry, Snapshot};
@@ -954,6 +954,47 @@ pub fn prompt_suite_key(experiment: Option<&str>, dataset: Option<&str>, prompt:
         dataset.unwrap_or("")
     );
     crate::evals::hash_hex(s.as_bytes())[..12].to_string()
+}
+
+/// What links to each prompt, by name, in one pass over the runs and traces: the counts of
+/// [`links`] over every version. Archived runs are left out, as they are there.
+pub fn link_counts(snap: &Snapshot, traces: &[TraceSummary]) -> BTreeMap<String, LinkCounts> {
+    let mut out: BTreeMap<String, LinkCounts> = BTreeMap::new();
+    let mut suites: BTreeSet<String> = BTreeSet::new();
+    for e in &snap.runs {
+        if e.run.archived {
+            continue;
+        }
+        let Some(link) = prompt_link(e) else {
+            continue;
+        };
+        let c = out.entry(link.name.clone()).or_default();
+        if e.kind() != "eval" {
+            c.runs += 1;
+            continue;
+        }
+        c.eval_runs += 1;
+        let dataset = e
+            .params
+            .get(crate::drift::EVAL_META)
+            .and_then(|m| m.get("dataset"))
+            .and_then(|d| d.get("name"))
+            .and_then(Value::as_str);
+        if suites.insert(prompt_suite_key(
+            e.run.experiment.as_deref(),
+            dataset,
+            &link.name,
+        )) {
+            c.suites += 1;
+        }
+    }
+    for t in traces {
+        let names: BTreeSet<&str> = t.prompts.iter().map(|p| p.name.as_str()).collect();
+        for n in names {
+            out.entry(n.to_string()).or_default().traces += 1;
+        }
+    }
+    out
 }
 
 /// What links to the versions of prompt `name` (or to `version` only): runs whose `__prompt__`

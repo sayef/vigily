@@ -159,6 +159,13 @@ async fn list(
     let snap = s.catalog.snapshot();
     let q = p.q.to_lowercase();
     let status = p.status.as_deref().filter(|s| !s.is_empty());
+    // `name` matches every version of the prompt, `name@N` one version.
+    let prompt = p.prompt.as_deref().filter(|s| !s.is_empty()).map(|s| {
+        match s.rsplit_once('@').map(|(n, v)| (n, v.parse::<u32>())) {
+            Some((n, Ok(v))) => (n, Some(v)),
+            _ => (s, None),
+        }
+    });
     let matching: Vec<&TraceSummary> = all
         .iter()
         .filter(|t| {
@@ -175,6 +182,11 @@ async fn list(
                 && p.eval_item
                     .as_deref()
                     .is_none_or(|i| t.eval_item.as_deref() == Some(i))
+                && prompt.is_none_or(|(n, v)| {
+                    t.prompts
+                        .iter()
+                        .any(|r| r.name == n && v.is_none_or(|v| r.version == v))
+                })
         })
         .collect();
     let mut durations: Vec<i64> = matching.iter().map(|t| t.duration_us()).collect();

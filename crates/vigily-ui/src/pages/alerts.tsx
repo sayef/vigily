@@ -9,7 +9,8 @@ import { ErrorState } from "@/components/states";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip } from "@/components/ui/tooltip";
-import { type Alert, type Delivery, evalApi } from "@/lib/api";
+import { type Alert, type BehaviourVerdict, type Delivery, type DriftLevel, evalApi } from "@/lib/api";
+import { diffHref, LevelTag, PromptName, VerdictTag } from "@/components/prompts";
 import { ago, until, utc } from "@/lib/format";
 import { useTitle } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
@@ -50,7 +51,7 @@ export function AlertsPage() {
       <PageHeader title="Alerts">
         {q.data ? (
           <span>
-            {open} open of {q.data.length}. vigily raises an alert once per drifted run and per failed scheduled run, and sends it to the channels its{" "}
+            {open} open of {q.data.length}. vigily raises an alert once per drifted run, failed scheduled run, prompt change past its alert level and failing connector, and sends it to the channels its{" "}
             <Link to="/settings/notifications" className="inline-flex min-h-6 items-center underline underline-offset-4 hover:text-foreground">
               routing rules
             </Link>{" "}
@@ -84,13 +85,23 @@ export function AlertsPage() {
             <BellOff className="mt-0.5 size-5 text-muted-foreground" aria-hidden />
             <div>
               <p className="font-medium">{all ? "No alerts yet." : "No open alerts."}</p>
-              <p className="text-sm text-muted-foreground">Alerts appear when an evaluation suite drifts or a scheduled run fails.</p>
+              <p className="text-sm text-muted-foreground">Alerts appear when an evaluation suite drifts, a scheduled run fails, a prompt changes past its alert level, or a connector keeps failing.</p>
             </div>
           </li>
         )}
         {list.map((a) => {
           const k = KIND[a.kind] ?? OTHER;
-          const link = a.kind === "schedule_failed" && a.schedule ? `/schedules/${encodeURIComponent(a.schedule)}` : a.suite ? `/drift/${a.suite}${a.run_id ? `?run=${a.run_id}` : ""}` : null;
+          const link =
+            a.kind === "prompt_drift" && a.prompt && a.prompt_versions
+              ? diffHref(a.prompt, a.prompt_versions.from, a.prompt_versions.to)
+              : a.kind === "connector_failed"
+                ? "/settings/connectors"
+                : a.kind === "schedule_failed" && a.schedule
+                  ? `/schedules/${encodeURIComponent(a.schedule)}`
+                  : a.suite
+                    ? `/drift/${a.suite}${a.run_id ? `?run=${a.run_id}` : ""}`
+                    : null;
+          const linkLabel = a.kind === "prompt_drift" && a.prompt ? "Open the diff" : a.kind === "connector_failed" ? "Open the connectors" : a.kind === "schedule_failed" ? "Open the schedule" : "Open the drift";
           return (
             <li key={a.id} className={cn("flex flex-wrap items-start gap-x-4 gap-y-2 border bg-card px-4 py-3", a.acknowledged_at && "opacity-70")}>
               <k.icon className={cn("mt-0.5 size-5 shrink-0", a.severity === "critical" ? "text-danger" : "text-warning")} aria-hidden />
@@ -102,6 +113,25 @@ export function AlertsPage() {
                   </span>
                 </p>
                 <p className="mt-0.5 max-w-prose text-sm text-muted-foreground">{a.detail}</p>
+                {a.kind === "prompt_drift" && a.prompt && (
+                  <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-sm">
+                    <PromptName name={a.prompt} className="text-[13px]" />
+                    {a.prompt_versions && (
+                      <span className="font-mono text-[13px] text-muted-foreground nums">
+                        v{a.prompt_versions.from} to v{a.prompt_versions.to}
+                      </span>
+                    )}
+                    {a.prompt_drift?.level && <LevelTag level={a.prompt_drift.level as DriftLevel} />}
+                    {a.prompt_drift?.behaviour && <VerdictTag verdict={a.prompt_drift.behaviour as BehaviourVerdict} />}
+                  </p>
+                )}
+                {a.kind === "prompt_drift" && !!a.prompt_drift?.explanation?.length && (
+                  <ul className="mt-1 max-w-prose list-disc pl-5 text-sm text-muted-foreground marker:text-faint">
+                    {a.prompt_drift.explanation.map((l, i) => (
+                      <li key={i}>{l}</li>
+                    ))}
+                  </ul>
+                )}
                 <p className="mt-1 flex flex-wrap gap-x-3 text-xs text-muted-foreground">
                   <Tooltip content={utc(a.created_at)}>
                     <span>Raised {ago(a.created_at)}</span>
@@ -127,7 +157,7 @@ export function AlertsPage() {
               <div className="flex gap-2 max-sm:pl-9">
                 {link && (
                   <Button asChild size="sm" variant="outline">
-                    <Link to={link}>{a.kind === "schedule_failed" ? "Open the schedule" : "Open the drift"}</Link>
+                    <Link to={link}>{linkLabel}</Link>
                   </Button>
                 )}
                 <Button size="sm" variant={a.acknowledged_at ? "ghost" : "secondary"} loading={ack.isPending && ack.variables?.id === a.id} onClick={() => ack.mutate({ id: a.id, on: !a.acknowledged_at })}>

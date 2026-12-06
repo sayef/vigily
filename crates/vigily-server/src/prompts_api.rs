@@ -132,8 +132,13 @@ async fn audit_change(s: &AppState, c: &Change) {
 }
 
 async fn list(State(s): State<Arc<AppState>>, Query(q): Query<PromptsQuery>) -> ApiResult<Prompts> {
+    let list = prompts::prompts(&*s.records, &q).await?;
+    let traces = crate::traces_api::summaries(&s).await?;
+    let mut links = prompts::link_counts(&s.catalog.snapshot(), &traces);
+    links.retain(|name, _| list.iter().any(|p| &p.name == name));
     Ok(Json(Prompts {
-        prompts: prompts::prompts(&*s.records, &q).await?,
+        prompts: list,
+        links,
     }))
 }
 

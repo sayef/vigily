@@ -88,7 +88,7 @@ English ones hold, and the score falls by 4. With `segment_by`, each score is al
 each value of an item metadata key:
 
 ```python
-evaluate(ds, target, evaluators, segment_by=["language"])   # or [drift] segment_by in vigily.toml
+evaluate(ds, target, evaluators, segment_by=["language"])  # or [drift] segment_by in vigily.toml
 ```
 
 Each segment with at least 20 matched items is compared like the whole run, on its own items. The

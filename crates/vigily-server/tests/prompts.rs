@@ -468,6 +468,40 @@ async fn runs_suites_and_traces_link_to_prompt_versions() {
         json!([{"name": "support/answer", "version": 2}]),
         "{v}"
     );
+    // The list filters by prompt name, or by one version.
+    for (q, want) in [
+        ("support%2Fanswer", vec!["t1", "t2"]),
+        ("support%2Fanswer%402", vec!["t1"]),
+        ("support%2Fanswer%403", vec![]),
+        ("summarise", vec![]),
+    ] {
+        let (st, v) = send(&app, "GET", &format!("/api/v1/traces?prompt={q}"), "", None).await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+        let mut ids: Vec<&str> = v["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap())
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, want, "prompt={q}");
+    }
+    // The list counts links per listed prompt: "summarise" has runs but is not in the registry.
+    let (st, v) = send(
+        &app,
+        "POST",
+        "/api/v1/prompts",
+        "",
+        Some(json!({"name": "support/answer", "template": "Answer {{question}}"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let (_, v) = send(&app, "GET", "/api/v1/prompts", "", None).await;
+    assert_eq!(
+        v["links"],
+        json!({"support/answer": {"eval_runs": 3, "runs": 1, "suites": 1, "traces": 2}}),
+        "{v}"
+    );
 
     let (st, v) = send(
         &app,

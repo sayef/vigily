@@ -59,6 +59,15 @@ const configChannel = channels.find((c) => c.source === "config");
 const alertList = await api("/api/v1/alerts").catch(() => []);
 const deliveredAlert = Array.isArray(alertList) ? alertList.find((a) => a.deliveries) : undefined;
 const failedTrace = traces.rows.find((t) => t.status === "error") ?? traces.rows[0];
+// Prompts (examples/prompt_demo.py): the list, a prompt, a diff with behaviour evidence, an
+// imported prompt, and the connector and prompt settings.
+const promptList = await api("/api/v1/prompts").catch(() => ({ prompts: [] }));
+const prompts = promptList.prompts ?? [];
+const evaluated = prompts.find((p) => p.drift?.behaviour) ?? prompts.find((p) => p.drift) ?? prompts[0];
+const imported = prompts.find((p) => p.source === "langfuse");
+const regressed = evaluated ? (await api(`/api/v1/prompts/${encodeURIComponent(evaluated.name)}/drift`).catch(() => ({ verdicts: [] }))).verdicts.find((v) => v.behaviour === "regressed") : undefined;
+const connectors = (await api("/api/v1/connectors").catch(() => ({ connectors: [] }))).connectors ?? [];
+const promptHref = (n) => `/prompts/${encodeURIComponent(n)}`;
 const tracedRun = traces.rows.find((t) => t.run_id)?.run_id;
 
 const evalPages = [
@@ -92,6 +101,17 @@ const pages = [
   configChannel && ["channel-config", `/settings/notifications/channels/${configChannel.id}`],
   ["channel-new", "/settings/notifications/channels/new?kind=email"],
   deliveredAlert && ["alert-deliveries", "/alerts?show=all"],
+  ["prompts", "/prompts"],
+  evaluated && ["prompt", promptHref(evaluated.name)],
+  evaluated && ["prompt-template", `${promptHref(evaluated.name)}?tab=template`],
+  evaluated && ["prompt-links", `${promptHref(evaluated.name)}?tab=links`],
+  regressed && ["prompt-diff", `${promptHref(regressed.name)}/diff?from=${regressed.from}&to=${regressed.to}`],
+  !regressed && evaluated?.drift && ["prompt-diff", `${promptHref(evaluated.name)}/diff?from=${evaluated.drift.from}&to=${evaluated.drift.to}`],
+  imported && ["prompt-imported", promptHref(imported.name)],
+  ["connectors", "/settings/connectors"],
+  connectors[0] && ["connector", `/settings/connectors/${connectors[0].id}`],
+  ["connector-new", "/settings/connectors/new"],
+  ["prompt-settings", "/settings/prompts"],
 ].filter(Boolean);
 const viewports = [
   ["desktop", { width: 1440, height: 900 }],
@@ -286,6 +306,19 @@ for (const theme of ["light", "dark"]) {
       await check("Arrow keys select another drift run", () => new URL(page.url()).searchParams.get("run") !== before);
     } else await check("A suite with scores draws its chart", () => false);
   }
+  if (evaluated && evaluated.latest_version > 1) {
+    // Prompts: select two versions with the keyboard and compare them with c.
+    await page.goto(`${BASE}${promptHref(evaluated.name)}`, { waitUntil: "networkidle" });
+    const boxes = page.getByRole("checkbox", { name: /^Select v\d+ to compare$/ });
+    await boxes.nth(0).focus();
+    await page.keyboard.press("Space");
+    await boxes.nth(1).focus();
+    await page.keyboard.press("Space");
+    await page.evaluate(() => document.activeElement?.blur());
+    await page.keyboard.press("c");
+    await check("Space selects two versions and c compares them", () => page.waitForURL(/\/diff\?from=\d+&to=\d+/, { timeout: 5000 }).then(() => true));
+    await check("The diff shows the verdict", () => page.getByRole("complementary", { name: "Verdict" }).waitFor({ timeout: 10_000 }).then(() => true));
+  }
   if (apiChannel) {
     // Notifications: a test send shows its outcome; the rules editor validates, and a save at a
     // stale version is refused, reloaded, and can be reapplied.
@@ -325,6 +358,10 @@ if (process.env.VIGILY_READ_TOKEN) {
   ro.push({ check: "Read-only users get no edit controls", ok: (await page.getByRole("link", { name: "Add a channel" }).count()) === 0 && (await page.getByRole("button", { name: "Test" }).count()) === 0 });
   ro.push({ check: "The page says why", ok: (await page.getByText(/needs a token with the admin scope/).count()) > 0 });
   await page.screenshot({ path: join(OUT, "notifications-readonly-desktop-light.png") });
+  await page.goto(`${BASE}/settings/prompts`, { waitUntil: "networkidle" });
+  ro.push({ check: "Read-only users cannot save prompt settings", ok: (await page.getByRole("button", { name: "Save the settings" }).count()) === 0 });
+  await page.goto(`${BASE}/settings/connectors`, { waitUntil: "networkidle" });
+  ro.push({ check: "Read-only users cannot add or sync connectors", ok: (await page.getByRole("link", { name: "Add a connector" }).count()) === 0 && (await page.getByRole("button", { name: /^Sync / }).count()) === 0 });
   report.push({ file: "read-only", checks: ro });
   await ctx.close();
 }
