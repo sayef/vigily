@@ -4,8 +4,12 @@
 //! # Traces
 //! `GET /api/public/v2/observations?type=GENERATION&fromStartTime=&toStartTime=` with cursor
 //! pagination (`meta.cursor`; a page may be empty and still carry a cursor, so pages are read until
-//! the cursor is absent), 1 000 observations a page. Self-hosted Langfuse before v3 has no v2
-//! endpoint; on 404 the import uses `GET /api/public/observations` with page numbers instead.
+//! the cursor is absent), 1 000 observations a page. The request names the field groups it reads
+//! (`fields=core,basic,time,usage,model,prompt,metadata,metrics`, and `io` with payloads): fields of
+//! a group not requested are absent, not null. Self-hosted Langfuse before v3 has no v2 endpoint;
+//! on 404 the import uses `GET /api/public/observations` with page numbers instead. Langfuse Cloud
+//! removed that deprecated v1 endpoint (and the v1 and v2 score lists) on 2026-11-16, so the
+//! fallbacks only matter for self-hosted instances.
 //! Generations without a prompt, or whose prompt the connector's filter leaves out, are skipped.
 //!
 //! Each generation becomes one span of a trace with `source: langfuse`:
@@ -13,10 +17,12 @@
 //! | Langfuse                                   | vigily                                        |
 //! |--------------------------------------------|-----------------------------------------------|
 //! | `traceId`, `id`, `parentObservationId`     | trace, span and parent ids, `lf_<id>`         |
-//! | `name`, `startTime`, `endTime`             | name, start and end (the latency)             |
+//! | `name`, `startTime`, `endTime`             | name, start and end                           |
+//! | `latency` (`metrics`, seconds)             | the end, when `endTime` is missing            |
+//! | `timeToFirstToken` (`metrics`, seconds)    | attribute `langfuse.time_to_first_token_ms`   |
 //! | `model` (or `providedModelName`)           | model; vigily prices it from its price table  |
 //! | `usageDetails` (or `usage`)                | input, output and cached tokens               |
-//! | `totalCost` (or `calculatedTotalCost`)     | attribute `langfuse.cost`                     |
+//! | `totalCost` (or `costDetails.total`)       | attribute `langfuse.cost`                     |
 //! | `level: ERROR`, `statusMessage`            | status `error` and the error message          |
 //! | `promptName`, `promptVersion`              | the link to `langfuse/<connector>/<name>`     |
 //! | `modelParameters`                          | attributes `gen_ai.request.<key>`             |
@@ -244,7 +250,8 @@ fn to_span(c: &ConnectorRecord, v: &Value) -> Mapped {
     };
     let mut attributes = Map::new();
     attributes.insert("langfuse.observation.id".into(), Value::String(id.into()));
-    if let Some(cost) = num_of(o, &["totalCost", "calculatedTotalCost"]).or_else(|| {
+    // The answer carries `totalCost`; there is no `calculatedTotalCost` in v2.
+    if let Some(cost) = num_of(o, &["totalCost"]).or_else(|| {
         o.get("costDetails")
             .and_then(Value::as_object)
             .and_then(|m| num_of(m, &["total"]))
@@ -254,12 +261,25 @@ fn to_span(c: &ConnectorRecord, v: &Value) -> Mapped {
     if let Some(e) = str_of(o, &["environment"]) {
         attributes.insert("langfuse.environment".into(), Value::String(e.into()));
     }
-    if let Some(first) = micros(o.get("completionStartTime")) {
+    // `timeToFirstToken` (the `metrics` group, seconds), else from `completionStartTime`.
+    let ttft_ms = num_of(o, &["timeToFirstToken"])
+        .filter(|s| s.is_finite())
+        .map(|s| s * 1000.0)
+        .or_else(|| {
+            micros(o.get("completionStartTime")).map(|first| (first - start) as f64 / 1000.0)
+        });
+    if let Some(ms) = ttft_ms {
         attributes.insert(
             "langfuse.time_to_first_token_ms".into(),
-            Value::from(((first - start) as f64 / 1000.0).max(0.0)),
+            Value::from(ms.max(0.0)),
         );
     }
+    // `latency` (the `metrics` group, seconds) gives the end when `endTime` is missing.
+    let end_time = micros(o.get("endTime")).or_else(|| {
+        num_of(o, &["latency"])
+            .filter(|s| s.is_finite() && *s >= 0.0)
+            .map(|s| start + (s * 1_000_000.0) as i64)
+    });
     for (k, x) in o
         .get("modelParameters")
         .and_then(Value::as_object)
@@ -287,7 +307,7 @@ fn to_span(c: &ConnectorRecord, v: &Value) -> Mapped {
         name: str_of(o, &["name"]).unwrap_or("generation").to_string(),
         kind: Some("llm".into()),
         start_time: start,
-        end_time: micros(o.get("endTime")),
+        end_time,
         status: Some(if error { "error" } else { "ok" }.into()),
         error: error.then(|| str_of(o, &["statusMessage"]).unwrap_or("error").to_string()),
         attributes,
@@ -450,7 +470,7 @@ pub async fn import(
         let (path, limit) = if st.observations_v1 {
             ("/api/public/observations", SCORES_PAGE)
         } else {
-            let mut fields = "core,basic,time,usage,model,prompt,metadata".to_string();
+            let mut fields = "core,basic,time,usage,model,prompt,metadata,metrics".to_string();
             if c.settings.import.payloads {
                 fields.push_str(",io");
             }
@@ -673,6 +693,32 @@ mod tests {
             panic!()
         };
         assert_eq!(s.output, Some(json!("Answer A")));
+        // The `metrics` group: time to first token wins over `completionStartTime`, and the
+        // latency gives the end when `endTime` is absent. Without the group, neither is there.
+        let mut metrics = obs.clone();
+        metrics["timeToFirstToken"] = json!(0.25);
+        metrics["latency"] = json!(2.0);
+        metrics.as_object_mut().unwrap().remove("endTime");
+        let Mapped::Span(s) = to_span(&c, &metrics) else {
+            panic!()
+        };
+        assert_eq!(
+            s.attributes["langfuse.time_to_first_token_ms"],
+            json!(250.0)
+        );
+        assert_eq!(s.end_time, Some(1_795_168_802_000_000));
+        let mut bare = metrics.clone();
+        for k in ["timeToFirstToken", "latency", "completionStartTime"] {
+            bare.as_object_mut().unwrap().remove(k);
+        }
+        let Mapped::Span(s) = to_span(&c, &bare) else {
+            panic!()
+        };
+        assert!(s
+            .attributes
+            .get("langfuse.time_to_first_token_ms")
+            .is_none());
+        assert_eq!(s.end_time, None);
         // Errors, other types and generations without a prompt.
         let mut err = obs.clone();
         err["level"] = json!("ERROR");

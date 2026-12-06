@@ -400,12 +400,16 @@ fn not_found() -> Response {
     (StatusCode::NOT_FOUND, Json(json!({"message": "Not found"}))).into_response()
 }
 
-/// Observations of `type` in the window; inputs and outputs only when `fields` asks for `io`
-/// (the v1 endpoint has no `fields` and always answers them).
+/// Observations of `type` in the window; inputs and outputs only when `fields` asks for `io`, and
+/// latency and time to first token only when it asks for `metrics` (the v1 endpoint has no
+/// `fields` and always answers them).
 fn observation_rows(m: &Mock, q: &BTreeMap<String, String>, v2: bool) -> Vec<Value> {
-    let io = !v2
-        || q.get("fields")
-            .is_some_and(|f| f.split(',').any(|x| x == "io"));
+    let group = |g: &str| {
+        !v2 || q
+            .get("fields")
+            .is_some_and(|f| f.split(',').any(|x| x == g))
+    };
+    let (io, metrics) = (group("io"), group("metrics"));
     in_window(
         &m.observations,
         q,
@@ -416,10 +420,15 @@ fn observation_rows(m: &Mock, q: &BTreeMap<String, String>, v2: bool) -> Vec<Val
     .into_iter()
     .filter(|o| q.get("type").is_none_or(|t| o["type"] == t.as_str()))
     .map(|mut o| {
+        let m = o.as_object_mut().unwrap();
         if !io {
-            let o = o.as_object_mut().unwrap();
-            o.remove("input");
-            o.remove("output");
+            m.remove("input");
+            m.remove("output");
+        }
+        // Fields of a group not requested are absent, not null.
+        if !metrics {
+            m.remove("latency");
+            m.remove("timeToFirstToken");
         }
         o
     })
@@ -495,7 +504,7 @@ fn generation(
     json!({
         "id": id, "traceId": trace, "type": "GENERATION", "name": "answer",
         "startTime": iso(start), "endTime": iso(start + 800_000),
-        "completionStartTime": iso(start + 200_000),
+        "latency": 0.8, "timeToFirstToken": 0.2,
         "model": "example-model", "modelParameters": {"temperature": 0.2},
         "usageDetails": {"input": 120, "output": 24, "total": 144},
         "costDetails": {"total": 0.0012}, "totalCost": 0.0012,
@@ -1871,6 +1880,8 @@ async fn traces_and_scores_import_within_the_request_budget_and_once() {
     assert_eq!(g1["attributes"]["langfuse.cost"], 0.0012);
     assert_eq!(g1["attributes"]["gen_ai.request.temperature"], 0.2);
     assert_eq!(g1["attributes"]["langfuse.metadata.tenant"], "example");
+    // From `metrics`, which the import asks for.
+    assert_eq!(g1["attributes"]["langfuse.time_to_first_token_ms"], 200.0);
     let names: Vec<&str> = t1["scores"]
         .as_array()
         .unwrap()
@@ -1929,7 +1940,7 @@ async fn traces_and_scores_import_within_the_request_budget_and_once() {
     assert!(!obs.is_empty());
     assert!(
         obs.iter()
-            .all(|s| s.contains("GENERATION") && !s.contains(",io")),
+            .all(|s| s.contains("GENERATION") && !s.contains(",io") && s.contains("metrics")),
         "{obs:?}"
     );
     assert!(seen.iter().any(|s| s.starts_with("scores v3")));

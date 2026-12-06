@@ -450,19 +450,22 @@ seconds is waited for as given, up to two minutes. 401 and 403 are not retried.
 **Trace and score imports.** With `import.traces`, a polling or manual sync (not a webhook's) also
 reads Langfuse's generations: `GET /api/public/v2/observations?type=GENERATION` over a time window,
 1 000 a page, following `meta.cursor` until it is absent (a page may be empty and still carry one).
-Self-hosted Langfuse before v3 answers 404 there; the import then reads `GET
-/api/public/observations` page by page, and says so in the log. Generations without a prompt, or
+The request names the field groups it reads (`fields=core,basic,time,usage,model,prompt,metadata,metrics`,
+and `io` with `import.payloads`); fields of a group not requested are absent. Self-hosted Langfuse
+before v3 answers 404 there; the import then reads `GET /api/public/observations` page by page,
+and says so in the log. Langfuse Cloud removed that deprecated v1 endpoint, and the v1 and v2
+score lists, on 2026-11-16, so the fallbacks only matter for self-hosted instances. Generations without a prompt, or
 whose prompt `prompts` filters out, are skipped. Each one becomes a span of a trace with `source:
 langfuse`:
 
 | Langfuse | vigily |
 |---|---|
 | `traceId`, `id`, `parentObservationId` | trace, span and parent ids `lf_<id>` (an id that is not 1 to 61 letters, digits, `-` or `_` becomes `lf_` and its 128-bit FNV-1a hash) |
-| `name`, `startTime`, `endTime` | name, start and end |
+| `name`, `startTime`, `endTime` | name, start and end (`latency` from `metrics`, in seconds, when `endTime` is missing) |
 | `model` (or `providedModelName`) | `model`, priced from the engine's price table |
 | `usageDetails` (or `usage`) | `usage`: input, output and cached tokens |
-| `totalCost` (or `calculatedTotalCost`, `costDetails.total`) | attribute `langfuse.cost` |
-| `completionStartTime` | attribute `langfuse.time_to_first_token_ms` |
+| `totalCost` (or `costDetails.total`) | attribute `langfuse.cost` |
+| `timeToFirstToken` (`metrics`, seconds; else `completionStartTime`) | attribute `langfuse.time_to_first_token_ms` |
 | `level: ERROR`, `statusMessage` | status `error` and its message |
 | `promptName`, `promptVersion` | `prompt: {name: "langfuse/<connector>/<promptName>", version}` |
 | `modelParameters`, `metadata`, `environment` | attributes `gen_ai.request.<key>`, `langfuse.metadata.<key>`, `langfuse.environment` |

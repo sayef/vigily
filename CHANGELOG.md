@@ -170,7 +170,8 @@ All notable changes to vigily are documented here. The format follows
   `prompt.upstream_deleted`.
 - Trace and score imports from Langfuse, off by default (`import.traces`, `import.scores` on a
   connector). Generations that used a prompt (`GET /api/public/v2/observations`, cursor pages of
-  1 000; the page-numbered v1 endpoint for self-hosted Langfuse before v3) become traces with
+  1 000; the page-numbered v1 endpoint for self-hosted Langfuse before v3, since Langfuse Cloud
+  removed it on 2026-11-16) become traces with
   `source: langfuse` and ids `lf_<upstream id>`, linked to the imported prompt version, with model,
   token usage, latency, Langfuse's cost (`langfuse.cost`), model parameters and metadata. They pass
   the engine's payload policy like any trace (of `import.project`, else the strictest configured);
