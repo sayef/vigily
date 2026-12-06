@@ -1,5 +1,18 @@
 # What's new
 
+## 0.1.0-beta.4: schedule and shutdown fixes
+
+A small release on top of 0.1.0-beta.3.
+
+- **The prompt page shows what linked schedules did** for each version: started, pending,
+  superseded by a later version, first version or not started, with a link to the run.
+- **Schedules never overlap themselves.** A manual start while a schedule waits to retry a failed
+  attempt is refused with 409 and says when the next attempt starts, and a cron fire is skipped
+  while a run started by hand or for a prompt version is still going.
+- **A stop right after start is graceful.** The engine listens for SIGTERM before it reports ready,
+  so a supervisor or `docker stop` that stops it at once no longer kills it.
+- **Storage** moves to kv0 0.1.0-beta.4. Repositories open unchanged.
+
 ## 0.1.0-beta.3: prompts and prompt drift
 
 vigily now keeps prompts next to the evaluations that measure them. A prompt registry holds
