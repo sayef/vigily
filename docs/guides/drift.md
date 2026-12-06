@@ -128,6 +128,42 @@ Non-finite values are left out; a feature that lost every finite value counts as
 alert is critical when at least 30 % of the features compared drift, and at least two of them: the
 input population changed, not one noisy feature.
 
+## Slow drift
+
+A rolling baseline follows a score that falls a little with every run: each drop stays under the
+minimum effect, the baseline moves with it, and no run counts as drift. So each score's per-run
+means also feed a one-sided CUSUM (Page's cumulative sum) toward worse:
+
+- **reference**: the suite's pinned runs; without them its first `window` finished runs (7), and
+  again the `window` runs after each alarm, so a drift that keeps going is found again from its new
+  level;
+- **target and spread**: the reference runs' mean μ₀ and standard deviation σ, with σ at least a
+  quarter of the score's minimum effect, so a deterministic evaluation whose runs barely vary does
+  not alarm on one small dip;
+- **allowance**: k = half the minimum effect (the evaluator's, else `[drift] min_effect`): a lasting
+  move of more than half the minimum effect accumulates, noise around the target does not;
+- **limit**: h = 5σ. The sum is S = max(0, S + (μ₀ − x)/σ − k/σ) for a score where higher is
+  better (the mirror image otherwise), and it alarms when S passes 5;
+- **change point**: the first run after S last left 0. A pinned reference alarms again only after
+  S came back to 0, so a lasting shift against the runs a person chose is one alarm.
+
+I take the allowance from the minimum effect rather than from one run's minimum detectable effect:
+the MDE measures the noise of items within a run, while the CUSUM works on run means, whose spread
+σ already standardises it. With a slow linear decline the estimated change point is where the
+decline passed the allowance, a few runs after it began.
+
+An alarm at a suite's newest run sends a `behaviour_drift` alert with `trend: true` and
+`change_point: {run_id, created_at}`, once per change (dedupe `trend/{suite}/{score}/{change run}`),
+critical when the shift is at least twice the minimum effect. The trend waits for the run's own
+test, so for its results to arrive; when that test found drift on the score, its alert says it
+already and the trend sends none. Prompt suites get the same check
+across versions, against their first `window` runs, and their alerts add the prompt and the versions
+at the change point and at the alarm (`prompt_versions`); a prompt suite whose runs are exactly an
+evaluation suite's is left to the suite. `GET /api/v1/suites/{key}` answers `trends` by score: the
+reference, target, σ, allowance and limit, the sum after each watched run (`points`) and every alarm
+(`shifts`, the change point and the alarm run to mark on a chart); `GET
+/api/v1/prompts/{name}/trends` answers the same for each prompt suite.
+
 ## Alerts that persist
 
 A routing rule can wait for drift to persist before it sends: with `consecutive = 2`, a drift alert

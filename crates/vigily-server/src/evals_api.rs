@@ -1011,7 +1011,9 @@ async fn suite(
             });
         }
     }
+    let trends = vigily_core::trend::suite_trends(&suite, &baseline, &cfg);
     Ok(Json(SuiteDetail {
+        trends,
         label: crate::monitor::suite_label(&suite),
         key: suite.key,
         experiment: suite.experiment,

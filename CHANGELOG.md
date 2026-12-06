@@ -208,6 +208,16 @@ All notable changes to vigily are documented here. The format follows
   `prompts.<name>.semantic = false`. The key is the stored secret `embeddings.api_key`; the
   provider's host passes the `[network]` internal-address check in server mode. A failing provider
   never fails a push.
+- Slow drift. Each score's per-run means feed a one-sided CUSUM toward worse, against the suite's
+  pinned runs or its first `window` runs (again after each alarm): σ is the reference runs' standard
+  deviation, at least a quarter of the minimum effect; the allowance is half the minimum effect and
+  the limit 5σ. When the newest run crosses the limit and did not drift by its own test, a
+  `behaviour_drift` alert with `trend: true` and the estimated `change_point` goes out once per
+  change, so a series of drops each under the minimum effect no longer slips through. Prompt suites
+  get the same check across versions, and their alerts name the versions at the change point and
+  the alarm. `GET /api/v1/suites/{key}` answers `trends` (the sums, change points and alarms to mark
+  on a chart), `GET /api/v1/prompts/{name}/trends` the same per prompt suite, with a client method
+  for it; webhook documents add `trend` and `change_run`.
 - `GET /api/v1/prompts/settings/embeddings` (the provider, its key's state, the calibration and
   the cache) and `POST /api/v1/prompts/settings/embeddings/calibrate` (`admin`), with client
   methods, and `vigily prompts embeddings [--calibrate]`. `vigily prompts diff` shows the semantic

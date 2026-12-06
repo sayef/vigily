@@ -34,7 +34,7 @@ use crate::notifications::{
 };
 use crate::prompt_drift::{
     Calibration, DiffQuery, EmbeddingsStatus, PromptDrift, PromptDrifts, PromptSettings,
-    SemanticCalibration,
+    PromptTrends, SemanticCalibration,
 };
 use crate::prompts::{
     LinksQuery, NewPromptVersion, Prompt, PromptDeleted, PromptEvents, PromptLinks, PromptQuery,
@@ -859,6 +859,11 @@ impl Client {
     /// `GET prompts/{name}/drift`: every verdict computed for the prompt, newest first.
     pub async fn prompt_drift(&self, name: &str) -> Result<PromptDrifts> {
         self.get(&format!("/prompts/{}/drift", seg(name))).await
+    }
+
+    /// `GET prompts/{name}/trends`: slow drift of each prompt suite's scores across versions.
+    pub async fn prompt_trends(&self, name: &str) -> Result<PromptTrends> {
+        self.get(&format!("/prompts/{}/trends", seg(name))).await
     }
 
     /// `GET prompts/{name}/calibration`: the text distance of each step of the history.

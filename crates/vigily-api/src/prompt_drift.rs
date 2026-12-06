@@ -760,6 +760,27 @@ impl PromptSettings {
     }
 }
 
+/// The slow-drift trends of one prompt suite.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PromptSuiteTrends {
+    /// The prompt suite's key.
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experiment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dataset: Option<String>,
+    /// By score name.
+    pub trends: BTreeMap<String, crate::drift::ScoreTrend>,
+}
+
+/// `GET prompts/{name}/trends`: a CUSUM on the per-run means of each score of each prompt suite,
+/// across versions, with change points and alarms to mark on a chart.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PromptTrends {
+    pub name: String,
+    pub suites: Vec<PromptSuiteTrends>,
+}
+
 /// The two versions an alert compares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VersionPair {
