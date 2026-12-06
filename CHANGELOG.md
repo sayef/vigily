@@ -6,6 +6,8 @@ All notable changes to vigily are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0-beta.3](https://github.com/sayef/vigily/releases/tag/v0.1.0-beta.3) - 2026-12-06
+
 ### Changed
 
 - Fewer, better-founded drift alerts. A run's scores are now judged together: each score still needs
