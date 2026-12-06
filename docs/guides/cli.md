@@ -241,7 +241,8 @@ vigily prompts calibrate support/answer [--json]
 vigily prompts embeddings [--calibrate] [--json]
 ```
 
-The prompt registry ([Prompts](http-api.md#prompts) describes the model). `push` reads a version
+The prompt registry ([Prompts](http-api.md#prompts) describes the model, and the
+[prompts guide](prompts.md) shows it in use). `push` reads a version
 from a `.toml` or `.json` file with `template` and, optionally, `model`, `params`, `config`,
 `commit_message` and `tags`; `-m` replaces the file's commit message, and `--label` (repeat it)
 points labels at the pushed version. A text prompt's template is a string; a chat prompt's is a
@@ -326,7 +327,7 @@ vigily connectors remove team [--delete-prompts]
 ```
 
 Connectors import prompts from a Langfuse project ([Connectors](http-api.md#connectors) describes
-the sync). `add` asks for the project's secret key without echo, and for a webhook secret with
+the sync; [Connecting Langfuse](langfuse.md) is the guide). `add` asks for the project's secret key without echo, and for a webhook secret with
 `--webhook-secret`; `--stdin` reads them from standard input instead, one line each, and
 `--env secret_key=LANGFUSE_SECRET_KEY` lets the engine read the key from its own environment.
 There is no flag that takes a secret value. `add` then runs the first sync and prints its counts,

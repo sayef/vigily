@@ -261,6 +261,11 @@ All notable changes to vigily are documented here. The format follows
   methods, and `vigily prompts embeddings [--calibrate]`. `vigily prompts diff` shows the semantic
   row.
 
+- Two guides: [Prompts](https://vigily.pages.dev/guides/prompts/) follows a prompt from its first
+  push to a drift verdict, and [Connecting Langfuse](https://vigily.pages.dev/guides/langfuse/)
+  covers keys, webhooks and imports. [What's new](https://vigily.pages.dev/guides/whats-new/) lists
+  the upgrade notes for this release.
+
 ### Deprecated
 
 - `[notifications] allow_private_networks` is now `[network] allow_private_networks`, since it

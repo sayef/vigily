@@ -1,6 +1,6 @@
 # Concepts
 
-vigily has seven ideas. Each builds on the one before, and all of them live in one repository: a
+vigily has nine ideas. Each builds on the one before, and all of them live in one repository: a
 directory or a bucket that holds a moraine database (Delta Lake tables) written by kv0.
 
 ## Runs
@@ -61,7 +61,11 @@ compared with a **baseline**: runs you pin, or the last seven runs that did not 
 - **Behaviour drift**: scores got worse on the same items. A paired test on matched items,
   corrected across the run's scores, an effect size with a confidence interval, the smallest change
   the comparison could detect, and the list of items that flipped from pass to fail. A run without
-  enough evidence to call it unchanged is marked insufficient rather than stable.
+  enough evidence to call it unchanged is marked insufficient rather than stable. With
+  `segment_by`, each score is also compared within each value of an item metadata key, such as
+  language.
+- **Slow drift**: a score that falls a little with every run, each drop too small to count. A
+  cumulative sum of each score's per-run means finds it and names the run where it began.
 - **Data drift**: the inputs changed. Feature samples compared by PSI (numbers) or Jensen–Shannon
   divergence (categories).
 
@@ -70,19 +74,27 @@ compared with a **baseline**: runs you pin, or the last seven runs that did not 
 ## Prompts
 
 A prompt is a name (`support/answer`; slashes form folders) with immutable versions and labels,
-such as `production`, that move between them. Each new version and each move of a watched label is
-compared with the version before it, the version the label left and the last evaluated version.
-The comparison grades the change from cosmetic to major by its structure, text and parameters, and,
-once a prompt suite has evaluated both versions, says whether the scores regressed, improved or held.
-In the web app, **Prompts** lists every prompt with its last verdict; a prompt's page shows its
-versions and label moves, and any two versions open side by side with the verdict and its evidence.
-Prompts kept in Langfuse are imported read-only by a connector (Settings → Connectors), and the
-thresholds and alert level are in Settings → Prompts.
+such as `production`, that move between them. Runs, evaluations and traces record the version they
+used, and eval runs that share an experiment, a dataset and a prompt name form a **prompt suite**,
+so successive versions stay comparable.
+
+Each new version and each move of a watched label is compared with the version before it, the
+version the label left and the last evaluated version. The static checks grade how much changed,
+from cosmetic to major, by structure, text and parameters, and by meaning when an embeddings
+provider is configured. Once a prompt suite has evaluated both versions, the behaviour check says
+whether the scores regressed, improved or held; production traces of the two versions add their
+scores and output descriptors. In the web app, **Prompts** lists every prompt with its last
+verdict, and any two versions open side by side with the verdict and its evidence.
+
+Prompts kept in Langfuse are imported read-only by a **connector** (Settings → Connectors), and the
+thresholds and alert level are in Settings → Prompts. See [Prompts](guides/prompts.md) and
+[Connecting Langfuse](guides/langfuse.md).
 
 ## Alerts
 
-An **alert** is raised once per drifted run and score or feature, and once per scheduled run whose
-last attempt failed. Alerts appear in the web app with a count in the navigation, and routing
+An **alert** is raised once per drifted run and score or feature, once per prompt change or
+regression, once per run of failed connector syncs, and once per scheduled run whose last attempt
+failed. Alerts appear in the web app with a count in the navigation, and routing
 rules send them to [notification channels](guides/notifications.md) (Slack, Microsoft Teams,
 Discord, webhooks, e-mail). You
 acknowledge them in the app; the alert keeps its deliveries and the run it points to.
@@ -95,4 +107,6 @@ attributes. A model call's span also carries the model, the provider, its input,
 tokens, and its **cost**, computed from the price table you configure. A trace can belong to a run
 (it is deleted with the run) and to an evaluation item (the item's row opens it). What is stored of
 prompts and outputs is set by the **payload mode**: full, truncated to 4 KiB per field (the
-default), or metadata only. See [LLM tracing](guides/tracing.md).
+default), or metadata only. A finished trace can carry **scores** (user feedback, a judge's grade),
+and each model output gets descriptors such as its length and whether it is valid JSON, kept in
+every payload mode. See [LLM tracing](guides/tracing.md).
