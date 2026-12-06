@@ -93,7 +93,8 @@ All notable changes to vigily are documented here. The format follows
   tools, output-format phrases), text (the token Levenshtein distance of each message against its
   counterpart after normalisation: minor below 0.05, moderate below 0.25, major from 0.25) and
   parameters (a changed model is major; temperature moved by 0.3 or across 0, or `max_tokens`
-  lowered, is moderate). The levels describe how much changed, not whether it got worse. Each
+  lowered, is moderate). Versions and label moves imported from Langfuse are checked too. The
+  levels describe how much changed, not whether it got worse. Each
   verdict carries its evidence, a one-line summary and up to six explanation lines, and is cached
   until the thresholds change.
 - `GET /api/v1/prompts/{name}/diff?from=&to=` (the verdict with a side-by-side diff, words that
@@ -140,6 +141,39 @@ All notable changes to vigily are documented here. The format follows
   prompt suites alike.
 - `examples/prompt_demo.py`: synthetic prompts where one change causes a regression on German items,
   one causes none, a fix improves, and four minor edits add up to a moderate cumulative change.
+- Langfuse connectors. A connector imports every prompt of a Langfuse project (Langfuse Cloud's EU
+  region by default, other regions or a self-hosted address) as read-only prompts named
+  `langfuse/<connector>/<name>`: each version with its Langfuse number, template (and, with
+  `resolve`, the resolved template too), model, parameters and commit message; the labels that
+  point at them (moves and removals are recorded as label events by `langfuse:<connector>`); and
+  the prompt's tags. The engine polls each enabled connector (every 300 s by default; incremental
+  since the last sync, in full once a day), retries with back-off and honours `Retry-After`, and
+  never stores a version twice. Versions deleted at the source are kept and marked
+  `upstream_deleted`. What cannot be imported cleanly goes to a conflict log.
+- Routes under `/api/v1/connectors`: list, add, show, change and remove connectors (`admin` to
+  change), their status and log (`read`), and `POST .../sync` (`admin`). The secret key and the
+  optional webhook secret are write-only secrets like channel secrets. `GET /api/v1/info` lists the
+  `connectors` capability, and the typed client has a method for each route.
+- `POST /api/v1/connectors/{id}/webhook` takes Langfuse prompt-version webhooks without a token:
+  the `x-langfuse-signature` HMAC-SHA256 is checked in constant time against the connector's
+  webhook secret, timestamps more than five minutes off and repeated event ids are refused, and a
+  verified event syncs that prompt within seconds. The new error code `bad_signature` answers a
+  missing or wrong signature.
+- The `connector_failed` alert kind: after three failed syncs in a row a connector is `failing`
+  and raises one critical alert per run of failures, routed by the routing rules like any alert.
+  Clients read alert kinds they do not know as unknown instead of failing; routing rules and
+  `vigily rules set` still refuse them.
+- `vigily connectors list|add|edit|show|sync|status|remove`. Secret values come from a prompt
+  without echo or from standard input with `--stdin`, never from arguments.
+- Imported prompt versions answer `resolved` and `upstream_deleted`, and prompt heads
+  `upstream_deleted`; version deletions at the source are written to the audit trail as
+  `prompt.upstream_deleted`.
+
+### Deprecated
+
+- `[notifications] allow_private_networks` is now `[network] allow_private_networks`, since it
+  also covers connector hosts. The old name still works; the engine logs a warning when it reads
+  it.
 
 ## [0.1.0-beta.2](https://github.com/sayef/vigily/releases/tag/v0.1.0-beta.2) - 2026-11-20
 

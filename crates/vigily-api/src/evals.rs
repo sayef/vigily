@@ -205,7 +205,10 @@ pub enum AlertKind {
     DataDrift,
     ScheduleFailed,
     PromptDrift,
-    /// A kind this client does not know, sent by a newer engine.
+    /// A connector's syncs failed several times in a row.
+    ConnectorFailed,
+    /// A kind this build does not know, from a newer engine. Never raised; routing rules refuse
+    /// it.
     #[serde(other)]
     Unknown,
 }

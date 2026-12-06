@@ -20,8 +20,9 @@
 //! [alerts]
 //! webhook = "https://hooks.example.com/vigily"  # deprecated: add a webhook channel instead
 //!
-//! [notifications]
-//! allow_private_networks = false      # server mode: webhooks to internal addresses
+//! [network]
+//! allow_private_networks = false      # server mode: webhooks and connectors to internal
+//!                                     # addresses ([notifications] is the old name)
 //!
 //! [drift]
 //! alpha = 0.01                        # each score's own p-value must be below this
@@ -59,8 +60,11 @@ pub struct Config {
     pub alerts: AlertsConfig,
     #[serde(default)]
     pub drift: DriftSettings,
+    /// Deprecated: `[network]` replaces it; still read.
     #[serde(default)]
     pub notifications: NotificationsConfig,
+    #[serde(default)]
+    pub network: NetworkConfig,
     #[serde(default)]
     pub tracing: vigily_core::traces::TracingConfig,
     /// The directory relative paths are resolved against: the file's directory.
@@ -143,13 +147,24 @@ pub struct AlertsConfig {
     pub webhook: Option<String>,
 }
 
-/// `[notifications]`.
+/// `[notifications]`, deprecated: its one setting moved to `[network]`. Still read, so files
+/// written for earlier releases keep working.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct NotificationsConfig {
-    /// Let a server-mode engine send webhooks (Slack, Teams, Discord, generic) to loopback,
-    /// private, link-local and unique-local addresses. Off by default: channels made over the API
-    /// could otherwise reach the engine's own network.
+    /// The old name of `[network] allow_private_networks`.
+    #[serde(default)]
+    pub allow_private_networks: bool,
+}
+
+/// `[network]`: where a server-mode engine may connect on behalf of what its users configure.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct NetworkConfig {
+    /// Let a server-mode engine connect to loopback, private, link-local and unique-local
+    /// addresses: webhooks of notification channels (Slack, Teams, Discord, generic) and the
+    /// hosts of connectors (a self-hosted Langfuse). Off by default: channels and connectors made
+    /// over the API could otherwise reach the engine's own network.
     #[serde(default)]
     pub allow_private_networks: bool,
 }
@@ -235,6 +250,12 @@ impl ScheduleConfig {
 }
 
 impl Config {
+    /// Whether a server-mode engine may connect to internal addresses: `[network]
+    /// allow_private_networks`, or its old name under `[notifications]`.
+    pub fn allow_private_networks(&self) -> bool {
+        self.network.allow_private_networks || self.notifications.allow_private_networks
+    }
+
     /// Reads and validates a configuration file.
     pub fn load(path: &Path) -> Result<Config, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -248,6 +269,12 @@ impl Config {
         c.path = Some(path.to_path_buf());
         c.validate()
             .map_err(|e| format!("{}: {e}", path.display()))?;
+        if c.notifications.allow_private_networks {
+            tracing::warn!(
+                file = %path.display(),
+                "[notifications] allow_private_networks is deprecated; move it to [network]"
+            );
+        }
         Ok(c)
     }
 
@@ -267,8 +294,7 @@ impl Config {
             if !names.insert(&s.name) {
                 return Err(format!("schedule {:?} is defined twice", s.name));
             }
-            let cron = croner::Cron::new(&s.cron)
-                .parse()
+            let cron = crate::scheduler::parse_cron(&s.cron)
                 .map_err(|e| format!("schedule {:?}: cron {:?}: {e}", s.name, s.cron))?;
             // Expressions such as `0 2 30 2 *` (February 30) parse but never fire.
             let now = chrono::Utc::now();
@@ -375,5 +401,26 @@ webhook = "https://hooks.example.com/x"
         }
         assert_eq!(parse_duration("90").unwrap(), Duration::from_secs(90));
         assert!(parse_duration("5 weeks").is_err());
+    }
+
+    #[test]
+    fn private_networks_are_allowed_under_either_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("vigily.toml");
+        for (text, allowed) in [
+            ("", false),
+            ("[network]\nallow_private_networks = true", true),
+            ("[notifications]\nallow_private_networks = true", true),
+            ("[network]\nallow_private_networks = false", false),
+        ] {
+            std::fs::write(&p, text).unwrap();
+            assert_eq!(
+                Config::load(&p).unwrap().allow_private_networks(),
+                allowed,
+                "{text}"
+            );
+        }
+        std::fs::write(&p, "[network]\nunknown = 1").unwrap();
+        assert!(Config::load(&p).is_err());
     }
 }

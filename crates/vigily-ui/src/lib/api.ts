@@ -567,7 +567,7 @@ export interface DataDriftResponse {
 
 export interface Alert {
   id: string;
-  kind: "behaviour_drift" | "data_drift" | "schedule_failed" | "prompt_drift";
+  kind: "behaviour_drift" | "data_drift" | "schedule_failed" | "prompt_drift" | "connector_failed";
   severity: "warning" | "critical";
   title: string;
   detail: string;

@@ -507,7 +507,7 @@ pub async fn send(state: &AppState, c: &ChannelRecord, msg: &Message) -> Outcome
                 // API may not reach internal addresses from a server-mode engine.
                 let guard = c.config_url.is_none()
                     && state.auth.mode().name() == "server"
-                    && !state.config.notifications.allow_private_networks;
+                    && !state.config.allow_private_networks();
                 post(state, &url, body, signing_key.as_deref(), guard).await
             }
         }

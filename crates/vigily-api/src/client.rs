@@ -16,6 +16,10 @@ use serde_json::Value;
 
 use crate::auth::{CreateToken, CreatedToken, Me, Revoked, RotatedToken, SessionRequest, Tokens};
 use crate::chart::{ChartRequest, ChartResponse};
+use crate::connectors::{
+    Connector, ConnectorDeleted, ConnectorLog, ConnectorPatch, ConnectorStatus, Connectors,
+    DeleteConnectorQuery, LogQuery, NewConnector, SyncReport,
+};
 use crate::evals::{
     Alert, AlertChange, Baseline, CommitDataset, CompareResponse, DataDriftResponse, DatasetInfo,
     DatasetQuery, DatasetResponse, DatasetVersion, EvalResult, Item, ItemsResponse, Label,
@@ -868,6 +872,70 @@ impl Client {
     /// `PUT prompts/settings`: replaces the settings (admin); `version` must be the one read.
     pub async fn put_prompt_settings(&self, settings: &PromptSettings) -> Result<PromptSettings> {
         self.call(Method::PUT, "/prompts/settings", settings).await
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Connectors
+
+    /// `GET connectors`: every connector with its status.
+    pub async fn connectors(&self) -> Result<Connectors> {
+        self.get("/connectors").await
+    }
+
+    /// `GET connectors/{id}`.
+    pub async fn connector(&self, id: &str) -> Result<Connector> {
+        self.get(&format!("/connectors/{}", seg(id))).await
+    }
+
+    /// `POST connectors` (admin).
+    pub async fn create_connector(&self, req: &NewConnector) -> Result<Connector> {
+        self.post("/connectors", req).await
+    }
+
+    /// `PATCH connectors/{id}` (admin).
+    pub async fn update_connector(&self, id: &str, patch: &ConnectorPatch) -> Result<Connector> {
+        self.call(Method::PATCH, &format!("/connectors/{}", seg(id)), patch)
+            .await
+    }
+
+    /// `DELETE connectors/{id}` (admin): the connector and its secrets; with `delete_prompts`,
+    /// also the prompts it imported.
+    pub async fn delete_connector(
+        &self,
+        id: &str,
+        delete_prompts: bool,
+    ) -> Result<ConnectorDeleted> {
+        let q = DeleteConnectorQuery {
+            prompts: delete_prompts.then(|| "delete".to_string()),
+        };
+        self.read(
+            self.request(
+                Method::DELETE,
+                self.url(&format!("/connectors/{}", seg(id))),
+            )
+            .query(&q),
+        )
+        .await
+    }
+
+    /// `GET connectors/{id}/status`.
+    pub async fn connector_status(&self, id: &str) -> Result<ConnectorStatus> {
+        self.get(&format!("/connectors/{}/status", seg(id))).await
+    }
+
+    /// `GET connectors/{id}/log`: syncs, conflicts and webhooks, newest first.
+    pub async fn connector_log(&self, id: &str, query: &LogQuery) -> Result<ConnectorLog> {
+        self.get_query(&format!("/connectors/{}/log", seg(id)), query)
+            .await
+    }
+
+    /// `POST connectors/{id}/sync` (admin): syncs now and answers the report.
+    pub async fn sync_connector(&self, id: &str) -> Result<SyncReport> {
+        self.post(
+            &format!("/connectors/{}/sync", seg(id)),
+            &Value::Object(Default::default()),
+        )
+        .await
     }
 }
 

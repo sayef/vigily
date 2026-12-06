@@ -43,8 +43,22 @@ advisory unless you prefer otherwise.
   `vigily` command reads values from a prompt without echo or from standard input, never from
   arguments. A server-mode engine refuses to store values without the key, and refuses webhook
   targets on loopback, private, link-local and unique-local addresses unless
-  `[notifications] allow_private_networks` is set. Changes to channels, secrets and routing rules
-  are recorded with who made them. See docs/guides/notifications.md.
+  `[network] allow_private_networks` (formerly under `[notifications]`) is set. Changes to
+  channels, secrets and routing rules are recorded with who made them. See
+  docs/guides/notifications.md.
+- Langfuse connectors hold a project's secret key and, optionally, a webhook signing secret. Both
+  are stored like channel secrets (encrypted, write-only, never in answers, logs or command
+  output) or read from the engine's environment, and only an `admin` token can set them. The key
+  travels only to the connector's host, over HTTP Basic authentication; sync errors name the
+  host's scheme, host and port, never a path or the key. In server mode the host passes the same
+  internal-address check as webhooks. The webhook route takes no token, so it trusts a call only
+  when `x-langfuse-signature` carries an HMAC-SHA256 of the timestamp and raw body under the
+  connector's webhook secret, compared in constant time, with a timestamp within five minutes; it
+  refuses everything when no secret is stored. Event ids are kept for 24 hours and a repeated one
+  starts nothing. A verified event only names a prompt to sync; the content always comes from the
+  Langfuse API, so a replayed or forged-but-signed event cannot plant content. Imported prompts are
+  read-only in vigily. Langfuse prompts may be confidential: they are stored in the repository like
+  prompts pushed to vigily, and alert messages never include template text.
 - The repository is trusted: vigily reads whatever kv0 reads at the configured location, with
   the credentials of the process.
 - The Python SDK records the Python version, platform, CPU count, vigily version and git branch and

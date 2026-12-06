@@ -23,7 +23,6 @@
 //! `improved`, `no_change` and `insufficient` alert only when listed in `notify_on`.
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::Arc;
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -143,7 +142,7 @@ pub fn static_alert(d: &PromptDrift) -> Alert {
 /// Checks the versions a change created or moved a watched label to, stores the verdicts and the
 /// prompt's summary, and raises the static alert. Returns the verdicts. Failures are logged: a
 /// push never fails because its drift could not be checked.
-pub async fn on_change(state: &Arc<AppState>, c: &Change) -> Vec<PromptDrift> {
+pub async fn on_change(state: &AppState, c: &Change) -> Vec<PromptDrift> {
     match check(state, c).await {
         Ok(v) => v,
         Err(e) => {
@@ -153,7 +152,7 @@ pub async fn on_change(state: &Arc<AppState>, c: &Change) -> Vec<PromptDrift> {
     }
 }
 
-async fn check(state: &Arc<AppState>, c: &Change) -> vigily_core::Result<Vec<PromptDrift>> {
+async fn check(state: &AppState, c: &Change) -> vigily_core::Result<Vec<PromptDrift>> {
     let rs = &*state.records;
     let name = &c.prompt.name;
     let settings = prompt_drift::settings(rs).await?;
@@ -244,15 +243,15 @@ pub fn linked_schedules(
 /// that is running now is not started again. Returns the runs started for the version, now or at
 /// an earlier change.
 async fn start_linked(
-    state: &Arc<AppState>,
+    state: &AppState,
     name: &str,
     to: u32,
     eff: &EffectiveSettings,
 ) -> vigily_core::Result<Vec<(String, String)>> {
     let linked = linked_schedules(state, name, eff);
-    if linked.is_empty() {
+    let Some(arc) = state.arc().filter(|_| !linked.is_empty()) else {
         return Ok(Vec::new());
-    }
+    };
     let rs = &*state.records;
     let marker = format!("prl/{}/{to:010}", esc(name));
     if let Some(m) = rs.get(&marker).await? {
@@ -271,7 +270,7 @@ async fn start_linked(
         }
         cfg.env
             .insert(PROMPT_ENV.to_string(), format!("{name}@{to}"));
-        let run = crate::scheduler::start_now(state.clone(), cfg.clone()).await;
+        let run = crate::scheduler::start_now(arc.clone(), cfg.clone()).await;
         started.push((cfg.name, run.id));
     }
     rs.put(vec![(

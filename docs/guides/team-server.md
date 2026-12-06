@@ -82,9 +82,9 @@ vigily channels test ml-alerts
 
 Set `VIGILY_PUBLIC_URL` in the service's environment to the address people open (the proxy's
 `https://vigily.example.com`), so links in messages lead there and not to the container's address.
-A server-mode engine refuses webhook targets on internal addresses; set
-`allow_private_networks = true` under `[notifications]` in the volume's `vigily.toml` when alerts go
-to internal services. [Alert notifications](notifications.md) covers each kind, routing rules and
+A server-mode engine refuses webhook targets and connector hosts on internal addresses; set
+`allow_private_networks = true` under `[network]` in the volume's `vigily.toml` when alerts go to
+internal services or a connector reads a self-hosted Langfuse on the same network. [Alert notifications](notifications.md) covers each kind, routing rules and
 the encryption key.
 
 ## Scripts in containers
