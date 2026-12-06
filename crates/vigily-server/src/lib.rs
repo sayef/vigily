@@ -595,25 +595,27 @@ pub struct Ready {
 pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 
 /// Resolves on Ctrl-C, and on SIGTERM on Unix (`docker stop`, `kill`).
-pub async fn stop_signal() {
+///
+/// The SIGTERM handler is installed when this is called, not when the future is first polled, so
+/// a SIGTERM that arrives right after the engine reports ready still stops it gracefully. Must be
+/// called inside a Tokio runtime.
+pub fn stop_signal() -> impl std::future::Future<Output = ()> + Send + 'static {
     #[cfg(unix)]
-    {
+    let term = {
         use tokio::signal::unix::{signal, SignalKind};
-        match signal(SignalKind::terminate()) {
-            Ok(mut term) => {
-                tokio::select! {
-                    _ = tokio::signal::ctrl_c() => {}
-                    _ = term.recv() => {}
-                }
+        signal(SignalKind::terminate())
+            .map_err(|e| tracing::warn!(error = %e, "cannot listen for SIGTERM"))
+            .ok()
+    };
+    async move {
+        #[cfg(unix)]
+        if let Some(mut term) = term {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
             }
-            Err(e) => {
-                tracing::warn!(error = %e, "cannot listen for SIGTERM");
-                let _ = tokio::signal::ctrl_c().await;
-            }
+            return;
         }
-    }
-    #[cfg(not(unix))]
-    {
         let _ = tokio::signal::ctrl_c().await;
     }
 }
@@ -758,6 +760,8 @@ pub async fn serve(
         _ => None,
     };
     let sign_in_url = token.as_ref().map(|t| format!("{url}/?token={t}"));
+    // Listen for SIGTERM before saying we are ready: whoever waits for ready may stop us at once.
+    let stop_requested = stop_signal();
     ready(&Ready {
         addr,
         url,
@@ -770,10 +774,10 @@ pub async fn serve(
     let server = axum::serve(listener, app).with_graceful_shutdown(async move {
         match stop {
             Some(stop) => tokio::select! {
-                _ = stop_signal() => {}
+                _ = stop_requested => {}
                 _ = stop.notified() => {}
             },
-            None => stop_signal().await,
+            None => stop_requested.await,
         }
         tracing::info!("stopping");
         signal.notify_one();
