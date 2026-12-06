@@ -24,6 +24,14 @@ All notable changes to vigily are documented here. The format follows
   standard deviations (normed Wasserstein distance). A data-drift alert is critical when at least
   30 % of the features compared drift, and at least two.
 - The drift module's documentation describes the current methods.
+- `GET /api/v1/prompts/{name}/versions` adds `linked` to each version that triggered linked
+  schedules: `started`, `pending`, `superseded` (with `superseded_by`), `first_version` or
+  `not_started`, per schedule and with a `note`. The first version still starts nothing, since
+  there is no earlier version to compare, and now says so instead of looking like a skip.
+  `vigily prompts push` prints the state and `vigily prompts history` adds a LINKED column.
+- `vigily connectors add` runs the first sync at once and prints its counts (exit 1 when it
+  fails), unless `--disabled` is given.
+- `--interval` of `vigily connectors add` and `edit` also takes days (`1d`).
 
 ### Added
 
@@ -268,6 +276,17 @@ All notable changes to vigily are documented here. The format follows
 
 - `vigily.configure(url=...)` now moves later spans to the new engine too. Tracing kept the
   engine it had found first; spans already queued still go to the engine they were meant for.
+- A schedule linked to a prompt no longer skips a version that arrives while it runs. The version
+  now waits in the schedule's pending slot and starts when the run ends; a later version takes the
+  slot, and the one it replaced is marked `superseded` with the version that took its place. Its
+  held static alert goes out at the next drift tick, saying it was not evaluated. Pending slots are
+  stored, so they survive a restart, and a schedule queues at most one run per prompt however fast
+  versions are pushed or imported. Before, such a version was recorded as started with no runs and
+  its static alert went out at once.
+- `vigily rules show` with no rules wrote `rules = []`, so appending a `[[rules]]` table made the
+  file invalid. It now leaves the empty list out and writes a commented example.
+- Deleting a prompt also removes what its linked schedules recorded per version, so a prompt
+  created again under the same name starts its schedules for its new versions.
 
 ## [0.1.0-beta.2](https://github.com/sayef/vigily/releases/tag/v0.1.0-beta.2) - 2026-11-20
 

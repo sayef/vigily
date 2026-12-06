@@ -16,10 +16,14 @@ use vigily_server::config::Config;
 use vigily_server::{serve, AppState, AuthSetup, EngineOptions, ServeOptions};
 
 async fn engine(dir: &std::path::Path) -> Client {
+    engine_with(dir, Config::default()).await
+}
+
+async fn engine_with(dir: &std::path::Path, config: Config) -> Client {
     let state = AppState::with_options(
         Arc::new(MemoryStore::new()),
         Arc::new(MemoryRecords::new()),
-        Config::default(),
+        config,
         EngineOptions::default(),
     );
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -224,6 +228,59 @@ async fn prompts_are_pushed_shown_labelled_and_listed() {
     assert!(out.contains("production: v1 -> v2"), "{out}");
     assert!(out.contains("staging: set on v2"), "{out}");
     assert!(out.contains("production: set on v1"), "{out}");
+}
+
+#[tokio::test]
+async fn push_and_history_say_what_linked_schedules_did() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = Config {
+        schedule: vec![vigily_server::config::ScheduleConfig {
+            name: "prompt-evals".into(),
+            description: None,
+            cron: "0 2 * * *".into(),
+            timezone: "UTC".into(),
+            command: vec!["true".into()],
+            workdir: None,
+            env: Default::default(),
+            timeout: "30s".into(),
+            retries: 0,
+            retry_delay: "0s".into(),
+            missed: Default::default(),
+            enabled: true,
+            keep_runs: 200,
+            keep_days: 90,
+            keep_output: 50,
+            prompt: Some("support/answer".into()),
+        }],
+        base_dir: dir.path().to_path_buf(),
+        ..Default::default()
+    };
+    let c = engine_with(dir.path(), config).await;
+    let file = dir.path().join("p.toml");
+    std::fs::write(&file, "template = \"Answer {{question}} briefly.\"\n").unwrap();
+    let f = file.to_str().unwrap();
+    let out = ok(&c, &["prompts", "push", "support/answer", "-f", f]).await;
+    assert_eq!(
+        out,
+        "Pushed support/answer v1.\nLinked schedules (first_version): No earlier version to \
+         compare, so no linked schedule started.\n"
+    );
+    std::fs::write(
+        &file,
+        "template = \"Answer {{question}} in one sentence.\"\n",
+    )
+    .unwrap();
+    let out = ok(&c, &["prompts", "push", "support/answer", "-f", f]).await;
+    assert!(
+        out.contains("Linked schedules (started): prompt-evals started (run "),
+        "{out}"
+    );
+    let out = ok(&c, &["prompts", "history", "support/answer"]).await;
+    assert!(out.contains("LINKED"), "{out}");
+    let v1 = out.lines().find(|l| l.starts_with("v1 ")).unwrap();
+    assert!(v1.contains("first version"), "{out}");
+    let v2 = out.lines().find(|l| l.starts_with("v2 ")).unwrap();
+    assert!(v2.contains("started"), "{out}");
 }
 
 #[tokio::test]

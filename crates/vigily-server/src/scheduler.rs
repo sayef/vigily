@@ -233,10 +233,46 @@ async fn run_schedule(state: Arc<AppState>, cfg: ScheduleConfig) {
 
 fn spawn_execute(state: Arc<AppState>, cfg: ScheduleConfig, at: i64, running: Arc<AtomicBool>) {
     running.store(true, Ordering::Release);
+    busy(&state, &cfg.name);
     tokio::spawn(async move {
         execute(&state, &cfg, at).await;
         running.store(false, Ordering::Release);
+        done(&state, &cfg.name).await;
     });
+}
+
+/// Counts a run of `schedule` as in progress, from before its task is spawned.
+fn busy(state: &AppState, schedule: &str) {
+    *state
+        .busy_schedules
+        .lock()
+        .entry(schedule.to_string())
+        .or_default() += 1;
+}
+
+/// A run of `schedule` ended (after its retries): a prompt version waiting for it starts now.
+async fn done(state: &Arc<AppState>, schedule: &str) {
+    {
+        let mut b = state.busy_schedules.lock();
+        if let Some(n) = b.get_mut(schedule) {
+            *n -= 1;
+            if *n == 0 {
+                b.remove(schedule);
+            }
+        }
+    }
+    crate::prompt_watch::start_pending(state).await;
+}
+
+/// Whether `schedule` has a run in progress: one this process started, or one recorded as running.
+pub async fn is_busy(state: &AppState, schedule: &str) -> vigily_core::Result<bool> {
+    if state.busy_schedules.lock().contains_key(schedule) {
+        return Ok(true);
+    }
+    Ok(evals::schedule_runs(&*state.records, schedule)
+        .await?
+        .iter()
+        .any(|r| r.status == ScheduleRunStatus::Running))
 }
 
 /// Runs a schedule's command for the fire time `at`, with retries; raises an alert when every
@@ -270,10 +306,12 @@ fn running_record(cfg: &ScheduleConfig, at: i64, attempt: u32) -> ScheduleRun {
 pub async fn start_now(state: Arc<AppState>, cfg: ScheduleConfig) -> ScheduleRun {
     let at = now_micros();
     let first = running_record(&cfg, at, 1);
+    busy(&state, &cfg.name);
     let _ = evals::put_schedule_run(&*state.records, &first).await;
     let r = first.clone();
     tokio::spawn(async move {
         execute_from(&state, &cfg, at, Some(r)).await;
+        done(&state, &cfg.name).await;
     });
     first
 }

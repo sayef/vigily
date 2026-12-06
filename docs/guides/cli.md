@@ -216,8 +216,10 @@ vigily rules set rules.toml            # TOML, or JSON for a .json file; - reads
 ```
 
 `show` writes the routing rules with their version and channel names; `set` replaces the rules
-with a file's. When the file has a version and the rules were saved since, nothing is saved and
-the command says so. See [Routing rules](notifications.md#routing-rules).
+with a file's. With no rules yet, `show` writes the version and a commented example, so
+`[[rules]]` tables can be appended to the file. When the file has a version and the rules were
+saved since, nothing is saved and the command says so. See
+[Routing rules](notifications.md#routing-rules).
 
 ## vigily secrets status
 
@@ -270,7 +272,11 @@ When the file's content equals the newest version, `push` says so and makes no v
 still move to it. `show` prints the version labelled `production` (else the newest), with its
 model, parameters, variables, author and template; `--label latest` is the newest version.
 `label` moves a label and says where it pointed before. `history` lists the versions newest first
-with their labels and the template lines each added and removed, then the label moves. Pushing and
+with their labels and the template lines each added and removed, then the label moves. For a
+prompt with [linked schedules](scheduled-evals.md#schedules-that-evaluate-a-prompt), `push` adds
+what they did for the version, such as `Linked schedules (first_version): No earlier version to
+compare, so no linked schedule started.`, and `history` adds a LINKED column (`started`,
+`pending`, `superseded by v4`, `first version` or `not started`). Pushing and
 labelling need a token with `ingest`; reading needs `read`. A push may start the repository's
 engine, like `vigily schedules`; the other commands need an existing repository.
 
@@ -310,7 +316,7 @@ which calls the provider.
 vigily connectors add team --public-key pk-lf-... [--host https://cloud.langfuse.com] \
     [--interval 5m] [--resolve true] [--prompt 'support/*'] [--webhook-secret] [--stdin] \
     [--import-traces true] [--import-scores true] [--import-payloads false] \
-    [--import-project support-bot] [--max-requests-per-minute 20]
+    [--import-project support-bot] [--max-requests-per-minute 20] [--disabled]
 vigily connectors list
 vigily connectors show team
 vigily connectors sync team
@@ -324,7 +330,10 @@ Connectors import prompts from a Langfuse project ([Connectors](http-api.md#conn
 the sync; [Connecting Langfuse](langfuse.md) is the guide). `add` asks for the project's secret key without echo, and for a webhook secret with
 `--webhook-secret`; `--stdin` reads them from standard input instead, one line each, and
 `--env secret_key=LANGFUSE_SECRET_KEY` lets the engine read the key from its own environment.
-There is no flag that takes a secret value. Imported prompts are named `langfuse/team/<name>` and
+There is no flag that takes a secret value. `add` then runs the first sync and prints its counts,
+so a wrong key or host shows at once; it exits 1 when that sync fails, with the connector added.
+`--disabled` adds it switched off, without a sync. `--interval` takes seconds or `90s`, `5m`,
+`1h`, `1d` (60 seconds to one day). Imported prompts are named `langfuse/team/<name>` and
 are read-only. `sync` runs a sync now and prints its counts; it exits 1 when the sync fails.
 `show` prints the settings, each secret's state (never its value), the webhook path to give
 Langfuse, and the sync status. `status` prints the status and the newest log entries of one

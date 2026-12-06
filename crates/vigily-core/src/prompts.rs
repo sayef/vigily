@@ -362,6 +362,7 @@ pub async fn versions(rs: &dyn RecordStore, name: &str) -> Result<PromptVersions
     let mut p = head(rs, name).await?;
     p.drift = crate::prompt_drift::summary(rs, name).await?;
     let levels = crate::prompt_drift::previous_levels(rs, name).await?;
+    let mut linked = crate::prompt_linked::all(rs, name).await?;
     let mut versions = Vec::new();
     for (_, v) in rs.scan(&versions_prefix(name)).await? {
         let v: PromptVersion = from_value(v)?;
@@ -379,6 +380,7 @@ pub async fn versions(rs: &dyn RecordStore, name: &str) -> Result<PromptVersions
             changes: v.changes,
             upstream_deleted: p.upstream_deleted.contains(&v.version),
             drift: levels.get(&v.version).copied(),
+            linked: linked.remove(&v.version),
         });
     }
     versions.reverse();
@@ -640,6 +642,7 @@ pub async fn delete(rs: &dyn RecordStore, name: &str) -> Result<u32> {
         rs.delete(keys).await?;
     }
     crate::prompt_drift::forget(rs, name).await?;
+    crate::prompt_linked::forget(rs, name).await?;
     rs.flush().await?;
     Ok(p.latest_version)
 }
