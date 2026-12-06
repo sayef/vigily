@@ -1,0 +1,100 @@
+{
+  "score": "score",
+  "higher_is_better": true,
+  "reference": "first_window",
+  "baseline_runs": [
+    "run-018",
+    "run-019",
+    "run-020",
+    "run-021",
+    "run-022",
+    "run-023",
+    "run-024"
+  ],
+  "target": 0.833271,
+  "sigma": 0.005,
+  "min_effect": 0.02,
+  "allowance": 0.01,
+  "limit": 0.025,
+  "points": [
+    {
+      "run_id": "run-007",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-008",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-009",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-010",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-011",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-012",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-013",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-014",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-015",
+      "statistic": 1.011429
+    },
+    {
+      "run_id": "run-016",
+      "statistic": 2.822857
+    },
+    {
+      "run_id": "run-017",
+      "statistic": 5.734286
+    },
+    {
+      "run_id": "run-025",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-026",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-027",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-028",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-029",
+      "statistic": 0.0
+    }
+  ],
+  "shifts": [
+    {
+      "change_run": "run-015",
+      "change_at": 1797296000000000,
+      "alarm_run": "run-017",
+      "alarm_at": 1797468800000000,
+      "runs": 3,
+      "target": 0.851257,
+      "sigma": 0.005,
+      "mean": 0.8317,
+      "delta": -0.019557,
+      "statistic": 5.734286,
+      "limit": 5.0
+    }
+  ]
+}

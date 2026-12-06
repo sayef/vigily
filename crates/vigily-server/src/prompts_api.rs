@@ -15,6 +15,7 @@
 //! | `GET /api/v1/prompts/{name}/diff`                | read   | The drift verdict and side-by-side diff of two versions (`?from=&to=`) |
 //! | `GET /api/v1/prompts/{name}/drift`               | read   | Every verdict computed for the prompt, newest first |
 //! | `GET /api/v1/prompts/{name}/calibration`         | read   | The text distance of each step of the history |
+//! | `GET /api/v1/prompts/{name}/trends`              | read   | Slow drift of each prompt suite's scores across versions |
 //! | `GET /api/v1/prompts/settings`                   | read   | Drift thresholds, watched labels, the embeddings provider and alert settings |
 //! | `PUT /api/v1/prompts/settings`                   | admin  | Replaces them (`version` as read; 409 when stale) |
 //!
@@ -39,7 +40,7 @@ use serde::de::DeserializeOwned;
 use vigily_api::code;
 use vigily_api::prompt_drift::{
     Calibration, DiffQuery, DriftLevel, EmbeddingProvider, EmbeddingSettings, PromptDrift,
-    PromptDrifts, PromptSettings,
+    PromptDrifts, PromptSettings, PromptSuiteTrends, PromptTrends,
 };
 use vigily_api::prompts::{
     LinksQuery, NewPromptVersion, Prompt, PromptAction, PromptDeleted, PromptEvent, PromptEvents,
@@ -68,6 +69,7 @@ pub fn routes() -> Scoped {
                 .route("/prompts/{name}/diff", get(diff))
                 .route("/prompts/{name}/drift", get(drift))
                 .route("/prompts/{name}/calibration", get(calibration))
+                .route("/prompts/{name}/trends", get(trends))
                 .route("/prompts/settings", get(get_settings)),
         )
         .ingest(
@@ -365,6 +367,31 @@ async fn calibration(
         .effective(&name)
         .thresholds;
     Ok(Json(prompt_drift::calibration(&name, &versions, &t)))
+}
+
+async fn trends(
+    State(s): State<Arc<AppState>>,
+    Path(name): Path<String>,
+) -> ApiResult<PromptTrends> {
+    vigily_api::prompts::check_name(&name)
+        .map_err(|m| ApiError::new(StatusCode::BAD_REQUEST, m))?;
+    let snap = s.catalog.refresh().await?;
+    let window = prompt_drift::settings(&*s.records)
+        .await?
+        .effective(&name)
+        .window;
+    let cfg = crate::monitor::drift_config(&s);
+    let suites = prompts::links(&snap, &[], &name, None)
+        .suites
+        .into_iter()
+        .map(|ps| PromptSuiteTrends {
+            trends: vigily_core::trend::prompt_suite_trends(&snap, &ps, &cfg, window),
+            key: ps.key,
+            experiment: ps.experiment,
+            dataset: ps.dataset,
+        })
+        .collect();
+    Ok(Json(PromptTrends { name, suites }))
 }
 
 async fn get_settings(State(s): State<Arc<AppState>>) -> ApiResult<PromptSettings> {

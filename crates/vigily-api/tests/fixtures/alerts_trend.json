@@ -1,0 +1,52 @@
+[
+  {
+    "id": "00001796864400000000-7c2a10",
+    "kind": "behaviour_drift",
+    "severity": "warning",
+    "title": "exact_match falling slowly on support-bot",
+    "detail": "exact_match averaged 0.825 over the 3 runs since nightly 9 (2026-12-01T00:00:00Z), against 0.850 for its first runs (difference -0.025). No single run's test counted it as drift. The cumulative sum toward worse reached 6.0 standard deviations, above its limit of 5 (σ = 0.007, allowance 0.015 = half the minimum effect 0.030). Pin a new baseline once the change is understood.",
+    "suite": "5be1f0c2a7d4",
+    "run_id": "01a2c3e5d7f9a1b3c5d7e9f1a3b5c7d9",
+    "schedule": "nightly-support",
+    "created_at": 1796864400000000,
+    "acknowledged_at": null,
+    "dedupe": "trend/5be1f0c2a7d4/exact_match/01a2c3e5d7f9a1b3c5d7e9f1a3b5c7d1",
+    "delivered": null,
+    "experiment": "support-nightly",
+    "suite_name": "support-bot",
+    "consecutive": 3,
+    "trend": true,
+    "change_point": {
+      "run_id": "01a2c3e5d7f9a1b3c5d7e9f1a3b5c7d1",
+      "created_at": 1796688000000000
+    }
+  },
+  {
+    "id": "00001796864400000001-91be44",
+    "kind": "behaviour_drift",
+    "severity": "warning",
+    "title": "exact_match falling slowly on support/answer (support) (v10 → v12)",
+    "detail": "exact_match averaged 0.825 over the 3 runs since nightly 9 (2026-12-01T00:00:00Z), against 0.850 for its first runs (difference -0.025). No single run's test counted it as drift. The cumulative sum toward worse reached 6.0 standard deviations, above its limit of 5 (σ = 0.007, allowance 0.015 = half the minimum effect 0.030). Pin a new baseline once the change is understood.",
+    "suite": "c41d9e0a7b52",
+    "run_id": "01a2c3e5d7f9a1b3c5d7e9f1a3b5c7d9",
+    "schedule": null,
+    "created_at": 1796864400000000,
+    "acknowledged_at": null,
+    "dedupe": "trend/prompt/c41d9e0a7b52/exact_match/01a2c3e5d7f9a1b3c5d7e9f1a3b5c7d1",
+    "delivered": null,
+    "experiment": "support-nightly",
+    "suite_name": "support/answer (support)",
+    "consecutive": 3,
+    "prompt": "support/answer",
+    "prompt_versions": {
+      "from": 10,
+      "to": 12
+    },
+    "trend": true,
+    "change_point": {
+      "run_id": "01a2c3e5d7f9a1b3c5d7e9f1a3b5c7d1",
+      "created_at": 1796688000000000,
+      "version": 10
+    }
+  }
+]

@@ -1,0 +1,102 @@
+{
+  "score": "score",
+  "higher_is_better": false,
+  "reference": "first_window",
+  "baseline_runs": [],
+  "min_effect": 25.0,
+  "points": [
+    {
+      "run_id": "run-007",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-008",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-009",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-010",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-011",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-012",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-013",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-014",
+      "statistic": 0.041862
+    },
+    {
+      "run_id": "run-015",
+      "statistic": 2.520119
+    },
+    {
+      "run_id": "run-016",
+      "statistic": 2.674947
+    },
+    {
+      "run_id": "run-017",
+      "statistic": 6.375485
+    },
+    {
+      "run_id": "run-025",
+      "statistic": 1.993237
+    },
+    {
+      "run_id": "run-026",
+      "statistic": 2.406697
+    },
+    {
+      "run_id": "run-027",
+      "statistic": 2.734398
+    },
+    {
+      "run_id": "run-028",
+      "statistic": 4.906802
+    },
+    {
+      "run_id": "run-029",
+      "statistic": 6.079127
+    }
+  ],
+  "shifts": [
+    {
+      "change_run": "run-014",
+      "change_at": 1797209600000000,
+      "alarm_run": "run-017",
+      "alarm_at": 1797468800000000,
+      "runs": 4,
+      "target": 400.461871,
+      "sigma": 6.868468,
+      "mean": 423.909325,
+      "delta": 23.447454,
+      "statistic": 6.375485,
+      "limit": 5.0
+    },
+    {
+      "change_run": "run-025",
+      "change_at": 1798160000000000,
+      "alarm_run": "run-029",
+      "alarm_at": 1798505600000000,
+      "runs": 5,
+      "target": 436.254771,
+      "sigma": 6.25,
+      "mean": 456.35368,
+      "delta": 20.098909,
+      "statistic": 6.079127,
+      "limit": 5.0
+    }
+  ],
+  "note": "after the alarm at run run-029, the trend waits for 7 runs to form a new baseline (0 so far)"
+}

@@ -259,6 +259,24 @@ pub struct Alert {
     /// Prompt drift alerts: the pair, the level or verdict, and the explanation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_drift: Option<crate::prompt_drift::PromptAlert>,
+    /// `true` for a slow drift found by the CUSUM rather than by one run's test.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trend: Option<bool>,
+    /// Slow drift: where it began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_point: Option<ChangePoint>,
+}
+
+/// The estimated start of a slow drift.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ChangePoint {
+    /// The first run after the change.
+    pub run_id: String,
+    /// UTC microseconds.
+    pub created_at: i64,
+    /// Prompt suites: the version that run evaluated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -634,6 +652,10 @@ pub struct SuiteDetail {
     pub history: BTreeMap<String, Vec<HistoryPoint>>,
     pub selected: Option<String>,
     pub drift: Vec<DriftDetail>,
+    /// Slow drift by score name: a CUSUM on the per-run means, with the change points and alarms
+    /// to mark on the history chart. Engines before 0.1.0-beta.3 do not send it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub trends: BTreeMap<String, crate::drift::ScoreTrend>,
 }
 
 /// The data-drift thresholds.

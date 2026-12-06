@@ -1,0 +1,102 @@
+{
+  "score": "score",
+  "higher_is_better": true,
+  "reference": "first_window",
+  "baseline_runs": [],
+  "min_effect": 0.02,
+  "points": [
+    {
+      "run_id": "run-007",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-008",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-009",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-010",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-011",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-012",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-013",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-014",
+      "statistic": 2.417143
+    },
+    {
+      "run_id": "run-015",
+      "statistic": 5.534286
+    },
+    {
+      "run_id": "run-023",
+      "statistic": 0.038581
+    },
+    {
+      "run_id": "run-024",
+      "statistic": 0.31607
+    },
+    {
+      "run_id": "run-025",
+      "statistic": 0.728593
+    },
+    {
+      "run_id": "run-026",
+      "statistic": 2.273328
+    },
+    {
+      "run_id": "run-027",
+      "statistic": 3.080567
+    },
+    {
+      "run_id": "run-028",
+      "statistic": 4.895372
+    },
+    {
+      "run_id": "run-029",
+      "statistic": 7.312638
+    }
+  ],
+  "shifts": [
+    {
+      "change_run": "run-014",
+      "change_at": 1797209600000000,
+      "alarm_run": "run-015",
+      "alarm_at": 1797296000000000,
+      "runs": 2,
+      "target": 0.850286,
+      "sigma": 0.005,
+      "mean": 0.82645,
+      "delta": -0.023836,
+      "statistic": 5.534286,
+      "limit": 5.0
+    },
+    {
+      "change_run": "run-023",
+      "change_at": 1797987200000000,
+      "alarm_run": "run-029",
+      "alarm_at": 1798505600000000,
+      "runs": 7,
+      "target": 0.818571,
+      "sigma": 0.009627,
+      "mean": 0.798514,
+      "delta": -0.020057,
+      "statistic": 7.312638,
+      "limit": 5.0
+    }
+  ],
+  "note": "after the alarm at run run-029, the trend waits for 7 runs to form a new baseline (0 so far)"
+}

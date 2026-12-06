@@ -1002,6 +1002,8 @@ async fn raise_failed(
             prompt: None,
             prompt_versions: None,
             prompt_drift: None,
+            trend: None,
+            change_point: None,
         },
     )
     .await;

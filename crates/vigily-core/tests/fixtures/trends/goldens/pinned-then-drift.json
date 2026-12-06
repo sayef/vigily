@@ -1,0 +1,166 @@
+{
+  "score": "score",
+  "higher_is_better": true,
+  "reference": "pinned",
+  "baseline_runs": [
+    "run-000",
+    "run-001",
+    "run-002",
+    "run-003",
+    "run-004"
+  ],
+  "target": 0.75188,
+  "sigma": 0.005668,
+  "min_effect": 0.02,
+  "allowance": 0.01,
+  "limit": 0.02834,
+  "points": [
+    {
+      "run_id": "run-005",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-006",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-007",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-008",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-009",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-010",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-011",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-012",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-013",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-014",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-015",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-016",
+      "statistic": 0.525752
+    },
+    {
+      "run_id": "run-017",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-018",
+      "statistic": 0.384611
+    },
+    {
+      "run_id": "run-019",
+      "statistic": 0.328154
+    },
+    {
+      "run_id": "run-020",
+      "statistic": 0.430482
+    },
+    {
+      "run_id": "run-021",
+      "statistic": 3.337998
+    },
+    {
+      "run_id": "run-022",
+      "statistic": 6.61601
+    },
+    {
+      "run_id": "run-023",
+      "statistic": 9.082459
+    },
+    {
+      "run_id": "run-024",
+      "statistic": 12.272258
+    },
+    {
+      "run_id": "run-025",
+      "statistic": 16.679403
+    },
+    {
+      "run_id": "run-026",
+      "statistic": 19.639847
+    },
+    {
+      "run_id": "run-027",
+      "statistic": 24.435132
+    },
+    {
+      "run_id": "run-028",
+      "statistic": 28.93049
+    },
+    {
+      "run_id": "run-029",
+      "statistic": 33.602276
+    },
+    {
+      "run_id": "run-030",
+      "statistic": 38.115277
+    },
+    {
+      "run_id": "run-031",
+      "statistic": 43.281058
+    },
+    {
+      "run_id": "run-032",
+      "statistic": 48.676194
+    },
+    {
+      "run_id": "run-033",
+      "statistic": 53.436193
+    },
+    {
+      "run_id": "run-034",
+      "statistic": 60.01339
+    },
+    {
+      "run_id": "run-035",
+      "statistic": 65.532024
+    },
+    {
+      "run_id": "run-036",
+      "statistic": 73.555922
+    },
+    {
+      "run_id": "run-037",
+      "statistic": 81.121109
+    }
+  ],
+  "shifts": [
+    {
+      "change_run": "run-018",
+      "change_at": 1797555200000000,
+      "alarm_run": "run-022",
+      "alarm_at": 1797900800000000,
+      "runs": 5,
+      "target": 0.75188,
+      "sigma": 0.005668,
+      "mean": 0.73438,
+      "delta": -0.0175,
+      "statistic": 6.61601,
+      "limit": 5.0
+    }
+  ]
+}

@@ -299,6 +299,12 @@ pub struct WebhookAlert {
     /// Prompt drift alerts: the behavioural verdict (`regressed`, `improved`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub behaviour: Option<String>,
+    /// Slow-drift alerts: `true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trend: Option<bool>,
+    /// Slow-drift alerts: the first run after the estimated change point.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_run: Option<String>,
 }
 
 /// Deliveries of one alert by status (`GET alerts`).

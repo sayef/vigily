@@ -557,6 +557,8 @@ async fn webhook_delivery_keeps_acknowledgements() {
         prompt: None,
         prompt_versions: None,
         prompt_drift: None,
+        trend: None,
+        change_point: None,
     };
     let st = state.clone();
     let task = tokio::spawn(async move { monitor::notify(&st, alert).await });

@@ -35,6 +35,10 @@ pub struct Message {
     pub test: bool,
     /// Prompt drift alerts: what changed.
     pub prompt: Option<PromptSection>,
+    /// Slow drift: the run at the estimated change point.
+    pub change_run: Option<String>,
+    /// Slow drift on a prompt suite: the prompt's name.
+    pub trend_prompt: Option<String>,
 }
 
 /// The prompt part of a prompt drift message.
@@ -125,7 +129,15 @@ impl Message {
             }),
             _ => None,
         };
+        let trend = alert.trend == Some(true);
+        let trend_prompt = alert.prompt.clone().filter(|_| trend);
         let path = match (&alert.suite, &alert.schedule, alert.kind, &prompt) {
+            _ if trend_prompt.is_some() => {
+                format!(
+                    "/prompts/{}",
+                    segment(trend_prompt.as_deref().unwrap_or_default())
+                )
+            }
             (_, _, AlertKind::PromptDrift, Some(p)) => format!(
                 "/prompts/{}/diff?from={}&to={}",
                 segment(&p.name),
@@ -142,6 +154,7 @@ impl Message {
             {
                 "Prompt regression"
             }
+            _ if trend => "Slow drift",
             _ => kind_label(alert.kind),
         };
         Message {
@@ -162,6 +175,12 @@ impl Message {
             link: base.map(|b| format!("{}{path}", b.trim_end_matches('/'))),
             test: false,
             prompt,
+            change_run: alert
+                .change_point
+                .as_ref()
+                .filter(|_| trend)
+                .map(|c| c.run_id.clone()),
+            trend_prompt,
         }
     }
 
@@ -184,6 +203,8 @@ impl Message {
             link: base.map(|b| format!("{}/alerts", b.trim_end_matches('/'))),
             test: true,
             prompt: None,
+            change_run: None,
+            trend_prompt: None,
         }
     }
 
@@ -223,6 +244,12 @@ impl Message {
         }
         if let Some(s) = &self.schedule {
             f.push(("Schedule", s.clone()));
+        }
+        if let Some(c) = &self.change_run {
+            f.push(("Change point", c.clone()));
+        }
+        if let Some(p) = &self.trend_prompt {
+            f.push(("Prompt", p.clone()));
         }
         if let Some(p) = &self.prompt {
             f.push(("Prompt", p.versions()));
@@ -328,7 +355,11 @@ impl Message {
                 created_at: self.created_at,
                 time: self.rfc3339(),
                 dedupe: self.dedupe.clone(),
-                prompt: self.prompt.as_ref().map(|p| p.name.clone()),
+                prompt: self
+                    .prompt
+                    .as_ref()
+                    .map(|p| p.name.clone())
+                    .or_else(|| self.trend_prompt.clone()),
                 from_version: self.prompt.as_ref().map(|p| p.from),
                 to_version: self.prompt.as_ref().map(|p| p.to),
                 level: self
@@ -341,6 +372,8 @@ impl Message {
                     .as_ref()
                     .and_then(|p| p.behaviour)
                     .map(|b| b.as_str().into()),
+                trend: self.change_run.is_some().then_some(true),
+                change_run: self.change_run.clone(),
             },
             url: self.link.clone(),
         }
@@ -536,6 +569,8 @@ mod tests {
                     "top_p 1.0 → 0.9.".into(),
                 ],
             }),
+            trend: None,
+            change_point: None,
         }
     }
 
@@ -594,6 +629,44 @@ mod tests {
         assert_eq!(
             m.link.as_deref(),
             Some("http://localhost:5800/drift/916d93593f1a")
+        );
+    }
+
+    #[test]
+    fn trend_alerts_name_their_change_point_and_prompt() {
+        let mut a = prompt_alert();
+        a.kind = AlertKind::BehaviourDrift;
+        a.prompt_drift = None;
+        a.suite = Some("0123456789ab".into());
+        a.trend = Some(true);
+        a.change_point = Some(vigily_api::evals::ChangePoint {
+            run_id: "run-010".into(),
+            created_at: 1_796_000_000_000_000,
+            version: Some(10),
+        });
+        let m = Message::of(&a, Some("https://vigily.example.com"));
+        assert_eq!(m.kind_label, "Slow drift");
+        assert_eq!(
+            m.link.as_deref(),
+            Some("https://vigily.example.com/prompts/support%2Fanswer")
+        );
+        assert!(m.facts().contains(&("Change point", "run-010".into())));
+        let w = serde_json::to_value(m.webhook()).unwrap();
+        assert_eq!(w["alert"]["trend"], true);
+        assert_eq!(w["alert"]["change_run"], "run-010");
+        assert_eq!(w["alert"]["prompt"], "support/answer");
+        // A suite's trend links to its drift page.
+        a.prompt = None;
+        a.prompt_versions = None;
+        let m = Message::of(&a, Some("https://vigily.example.com"));
+        assert_eq!(
+            m.link.as_deref(),
+            Some("https://vigily.example.com/drift/0123456789ab")
+        );
+        assert!(
+            serde_json::to_value(Message::of(&prompt_alert(), None).webhook()).unwrap()["alert"]
+                .get("trend")
+                .is_none()
         );
     }
 }

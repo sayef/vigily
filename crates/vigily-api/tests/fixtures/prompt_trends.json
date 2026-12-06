@@ -1,0 +1,56 @@
+{
+  "name": "support/answer",
+  "suites": [
+    {
+      "key": "prompt-suite-support",
+      "experiment": "support-nightly",
+      "dataset": "support",
+      "trends": {
+        "exact_match": {
+          "score": "exact_match",
+          "higher_is_better": true,
+          "reference": "first_window",
+          "baseline_runs": [
+            "01a2c3e5d7f9a1b3c5d7e9f1a3b5c7da"
+          ],
+          "points": [
+            {
+              "run_id": "01a2c3e5d7f9a1b3c5d7e9f1a3b5c7d0",
+              "statistic": 0.0
+            },
+            {
+              "run_id": "01a2c3e5d7f9a1b3c5d7e9f1a3b5c7d1",
+              "statistic": 1.0
+            },
+            {
+              "run_id": "01a2c3e5d7f9a1b3c5d7e9f1a3b5c7d5",
+              "statistic": 3.0
+            },
+            {
+              "run_id": "01a2c3e5d7f9a1b3c5d7e9f1a3b5c7d9",
+              "statistic": 6.0
+            }
+          ],
+          "shifts": [
+            {
+              "change_run": "01a2c3e5d7f9a1b3c5d7e9f1a3b5c7d1",
+              "change_at": 1796688000000000,
+              "alarm_run": "01a2c3e5d7f9a1b3c5d7e9f1a3b5c7d9",
+              "alarm_at": 1796860800000000,
+              "runs": 3,
+              "target": 0.85,
+              "sigma": 0.0075,
+              "mean": 0.825,
+              "delta": -0.025,
+              "statistic": 6.0,
+              "limit": 5.0,
+              "from_version": 10,
+              "to_version": 12
+            }
+          ],
+          "note": "after the alarm at run 01a2c3e5d7f9a1b3c5d7e9f1a3b5c7d9, the trend waits for 7 runs to form a new baseline (1 so far)"
+        }
+      }
+    }
+  ]
+}

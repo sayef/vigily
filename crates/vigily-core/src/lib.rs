@@ -36,6 +36,7 @@ pub mod stats;
 pub mod store;
 pub mod tokens;
 pub mod traces;
+pub mod trend;
 
 pub use catalog::{Catalog, Column, RunEntry, Snapshot};
 pub use error::{Error, Result};
