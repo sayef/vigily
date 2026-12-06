@@ -192,3 +192,33 @@ def test_diff_reports_how_much_a_version_changed(configured):
     assert d["blocks"][0]["message"] == "system"
     same = prompts.diff(name, 2, 2)
     assert same["level"] == "unchanged"
+
+
+def test_scores_of_production_traces_count_toward_their_prompt_version(configured, monkeypatch):
+    # Spans go to the engine configured for this test, not one an earlier test traced to.
+    monkeypatch.setattr(tracing, "_target", None)
+    name = "scored/answer"
+    version = prompts.push(name, "Answer {{question}}.", labels=["production"])
+    with vigily.trace("answer", kind="llm", model="example-model", prompt=version) as span:
+        span.set_output("Synthetic answer.")
+        span.set_usage(input_tokens=10, output_tokens=4)
+    assert tracing.score(span, "helpfulness", 0.75) == {"accepted": 1, "linked": 1}
+    assert tracing.score(span.trace_id, "thumbs", True, span=span)["linked"] == 1
+    # The same name on the same span replaces the earlier score.
+    tracing.score(span, "helpfulness", 0.5)
+    with pytest.raises(ValueError):
+        tracing.score(span, "helpfulness", float("nan"))
+
+    conn = connection()
+    t = conn.call("GET", f"/api/v1/traces/{span.trace_id}")
+    scores = {s["name"]: s for s in t["scores"]}
+    assert scores["helpfulness"]["value"] == 0.5
+    assert (scores["thumbs"]["data_type"], scores["thumbs"]["value"]) == ("boolean", 1.0)
+    assert scores["thumbs"]["span_id"] == span.span_id
+    assert scores["helpfulness"]["prompt"] == {"name": name, "version": 1}
+    assert t["spans"][0]["descriptors"]["output_tokens"] == 4
+
+    outputs = conn.call("GET", "/api/v1/prompts/scored%2Fanswer/outputs")
+    (v1,) = outputs["versions"]
+    assert v1["version"] == 1 and v1["outputs"] == 1
+    assert v1["scores"]["helpfulness"] == {"mean": 0.5, "n": 1}

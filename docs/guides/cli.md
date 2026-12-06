@@ -307,7 +307,9 @@ which calls the provider.
 
 ```bash
 vigily connectors add team --public-key pk-lf-... [--host https://cloud.langfuse.com] \
-    [--interval 5m] [--resolve true] [--prompt 'support/*'] [--webhook-secret] [--stdin]
+    [--interval 5m] [--resolve true] [--prompt 'support/*'] [--webhook-secret] [--stdin] \
+    [--import-traces true] [--import-scores true] [--import-payloads false] \
+    [--import-project support-bot] [--max-requests-per-minute 20]
 vigily connectors list
 vigily connectors show team
 vigily connectors sync team
@@ -326,7 +328,14 @@ are read-only. `sync` runs a sync now and prints its counts; it exits 1 when the
 `show` prints the settings, each secret's state (never its value), the webhook path to give
 Langfuse, and the sync status. `status` prints the status and the newest log entries of one
 connector or all of them (`--conflicts` shows what could not be imported), and exits 1 when one is
-failing. `remove` keeps the imported prompts unless `--delete-prompts` is given. Every command but
+failing. `remove` keeps the imported prompts unless `--delete-prompts` is given.
+
+`--import-traces true` also imports the generations that used the connector's prompts as traces,
+and `--import-scores true` their scores; `--import-payloads true` asks for their inputs and outputs
+too, which the engine stores as `--import-project`'s payload policy (or the strictest configured
+one) allows. `--max-requests-per-minute` bounds the requests to Langfuse's rate-limited API, per
+minute and per sync (20 by default; Langfuse Cloud's Hobby plan allows 30). `edit` changes only the
+import settings it is given; `show` prints how far the import has come. Every command but
 `list`, `show` and `status` needs an `admin` token.
 
 ## vigily optimize

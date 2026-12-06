@@ -190,22 +190,47 @@ async fn the_client_writes_reads_and_names_errors() {
     assert_eq!(c.dataset_versions("questions").await.unwrap().len(), 1);
     assert_eq!(c.dataset_items("questions", 1).await.unwrap().len(), 1);
 
-    // Traces.
+    // Traces, with a prompt version, a score and output descriptors, on kv0 storage.
+    c.push_prompt(
+        &serde_json::from_value(json!({"name": "support/answer", "template": "Answer {{q}}."}))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    let now = vigily_core::now_micros();
     let spans = serde_json::from_value(json!({"spans": [{
         "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736", "span_id": "00f067aa0ba902b7",
-        "name": "answer", "start_time": 1_700_000_000_000_000i64,
-        "end_time": 1_700_000_000_500_000i64
+        "name": "answer", "kind": "llm", "start_time": now, "end_time": now + 500_000,
+        "output": "Synthetic answer.", "prompt": {"name": "support/answer", "version": 1}
     }]}))
     .unwrap();
     c.ingest_spans(&spans).await.unwrap();
     let traces = c.traces(&Default::default()).await.unwrap();
     assert_eq!(traces.rows.len(), 1);
+    let scored = c
+        .score_traces(
+            &serde_json::from_value(json!({"scores": [{
+                "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736", "name": "helpfulness", "value": 0.7
+            }]}))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!((scored.accepted, scored.linked), (1, 1));
+    let t = c.trace("4bf92f3577b34da6a3ce929d0e0e4736").await.unwrap();
+    assert_eq!(t.scores.len(), 1);
+    assert_eq!(t.spans[0].descriptors["refusal"], 0);
+    let outs = c.prompt_outputs("support/answer", Some(7)).await.unwrap();
+    assert_eq!(outs.versions[0].outputs, 1);
+    assert_eq!(outs.versions[0].scores["helpfulness"].n, 1);
     assert!(
         c.delete_trace("4bf92f3577b34da6a3ce929d0e0e4736")
             .await
             .unwrap()
             .deleted
     );
+    let outs = c.prompt_outputs("support/answer", None).await.unwrap();
+    assert!(outs.versions.is_empty(), "{outs:?}");
 
     // Admin.
     let finished = c

@@ -34,6 +34,7 @@ pub mod embeddings;
 pub mod engine;
 pub mod evals_api;
 pub mod langfuse;
+pub mod langfuse_import;
 pub mod monitor;
 pub mod prompt_watch;
 pub mod prompts_api;

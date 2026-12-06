@@ -200,7 +200,8 @@ even when the target reference names the version. A span takes a version, not a 
 
 `vigily.trace(...)` records LLM traces (nested spans with model, token usage and cost) and sends
 them to the engine with the runs; `vigily.tracing.set_redactor(...)` changes or drops spans before
-they leave the process. [LLM tracing](tracing.md) covers the API, OpenTelemetry, prices and payload
+they leave the process, and `vigily.tracing.score(span, "helpfulness", 0.8)` attaches a score to a
+finished trace. [LLM tracing](tracing.md) covers the API, OpenTelemetry, prices and payload
 modes.
 
 ## Configuration
