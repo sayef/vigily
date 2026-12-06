@@ -113,7 +113,7 @@ sent twice replaces points instead of adding them. A write to a deleted run is a
 | `GET /api/v1/schedules` | read | the engine's schedules with their next and last runs |
 | `GET /api/v1/schedules/{name}/runs` | read | a schedule's runs |
 | `GET /api/v1/schedules/{name}/runs/{id}` | read | one schedule run with its attempts and captured output |
-| `POST /api/v1/schedules/{name}/run` | admin | starts the schedule now → 202 with the run's id; 409 while it runs |
+| `POST /api/v1/schedules/{name}/run` | admin | starts the schedule now → 202 with the run's id; 409 while a run is in progress (an attempt running, or the delay before a retry), with a message naming which |
 
 ## Traces
 

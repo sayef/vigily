@@ -119,11 +119,14 @@ pub struct AppState {
     pub(crate) rules_lock: tokio::sync::Mutex<()>,
     /// Serialises changes to the prompt registry (read the head, write versions and the head).
     pub(crate) prompts_lock: tokio::sync::Mutex<()>,
-    /// Serialises starting, queueing and superseding the runs of schedules linked to prompts.
+    /// Serialises starting, queueing and superseding the runs of schedules linked to prompts, and
+    /// starting a schedule by hand.
     pub(crate) linked_lock: tokio::sync::Mutex<()>,
     /// Schedules with a run in progress in this process (their attempts and retry delays), by
     /// name, with the number of runs.
     pub(crate) busy_schedules: Mutex<HashMap<String, usize>>,
+    /// Schedules waiting out the delay between a failed attempt and its retry, by name.
+    pub(crate) retry_waits: Mutex<HashMap<String, scheduler::RetryWait>>,
     /// This state, for work that outlives a borrowed reference (linked schedules).
     me: std::sync::OnceLock<std::sync::Weak<AppState>>,
     /// One lock per connector, so its syncs (polling, manual, webhooks) never overlap.
@@ -213,6 +216,7 @@ impl AppState {
             prompts_lock: tokio::sync::Mutex::new(()),
             linked_lock: tokio::sync::Mutex::new(()),
             busy_schedules: Mutex::new(HashMap::new()),
+            retry_waits: Mutex::new(HashMap::new()),
             connector_syncs: Mutex::new(HashMap::new()),
             connector_options: opts.connectors,
             embedding_options: opts.embeddings,

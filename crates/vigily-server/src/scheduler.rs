@@ -209,7 +209,10 @@ async fn run_schedule(state: Arc<AppState>, cfg: ScheduleConfig) {
         tokio::time::sleep(std::time::Duration::from_micros(wait)).await;
         last = next;
         save_last_fire(&state, &cfg.name, next).await;
-        if running.load(Ordering::Acquire) {
+        // A run started by hand or for a prompt version counts too, its retry delays included.
+        let busy =
+            running.load(Ordering::Acquire) || is_busy(&state, &cfg.name).await.unwrap_or(false);
+        if busy {
             let r = ScheduleRun {
                 id: format!("{:020}-0", now_micros()),
                 schedule: cfg.name.clone(),
@@ -264,15 +267,53 @@ async fn done(state: &Arc<AppState>, schedule: &str) {
     crate::prompt_watch::start_pending(state).await;
 }
 
-/// Whether `schedule` has a run in progress: one this process started, or one recorded as running.
+/// A schedule between a failed attempt and its retry.
+#[derive(Debug, Clone)]
+pub struct RetryWait {
+    /// The attempt that failed.
+    pub failed: String,
+    /// The number of the attempt that comes next.
+    pub next_attempt: u32,
+    /// When it starts, in microseconds since the epoch.
+    pub at: i64,
+}
+
+/// Why a schedule cannot start another run now.
+#[derive(Debug, Clone)]
+pub enum Busy {
+    /// An attempt is running, with this id.
+    Running(String),
+    /// An attempt failed and the next one waits for the retry delay.
+    WaitingToRetry(RetryWait),
+    /// A run is starting and has no attempt recorded yet.
+    Starting,
+}
+
+/// What keeps `schedule` from starting another run, if anything: an attempt running (one this
+/// process started, or one recorded as running), a retry delay, or a run about to start.
+pub async fn busy_state(state: &AppState, schedule: &str) -> vigily_core::Result<Option<Busy>> {
+    if let Some(w) = state.retry_waits.lock().get(schedule) {
+        return Ok(Some(Busy::WaitingToRetry(w.clone())));
+    }
+    if let Some(r) = evals::schedule_runs(&*state.records, schedule)
+        .await?
+        .into_iter()
+        .find(|r| r.status == ScheduleRunStatus::Running)
+    {
+        return Ok(Some(Busy::Running(r.id)));
+    }
+    if state.busy_schedules.lock().contains_key(schedule) {
+        return Ok(Some(Busy::Starting));
+    }
+    Ok(None)
+}
+
+/// Whether `schedule` has a run in progress, including its retry delays; see [`busy_state`].
 pub async fn is_busy(state: &AppState, schedule: &str) -> vigily_core::Result<bool> {
     if state.busy_schedules.lock().contains_key(schedule) {
         return Ok(true);
     }
-    Ok(evals::schedule_runs(&*state.records, schedule)
-        .await?
-        .iter()
-        .any(|r| r.status == ScheduleRunStatus::Running))
+    Ok(busy_state(state, schedule).await?.is_some())
 }
 
 /// Runs a schedule's command for the fire time `at`, with retries; raises an alert when every
@@ -327,13 +368,22 @@ async fn execute_from(
     for attempt in 1..=cfg.retries + 1 {
         let r = run_once(state, cfg, at, attempt, first.take()).await;
         let ok = r.status == ScheduleRunStatus::Succeeded;
+        let failed = r.id.clone();
         attempts.push(r);
         if ok {
             prune(state, cfg).await;
             return attempts;
         }
         if attempt <= cfg.retries {
-            tokio::time::sleep(cfg.retry_delay()).await;
+            let delay = cfg.retry_delay();
+            let wait = RetryWait {
+                failed,
+                next_attempt: attempt + 1,
+                at: now_micros() + i64::try_from(delay.as_micros()).unwrap_or(i64::MAX / 2),
+            };
+            state.retry_waits.lock().insert(cfg.name.clone(), wait);
+            tokio::time::sleep(delay).await;
+            state.retry_waits.lock().remove(&cfg.name);
         }
     }
     prune(state, cfg).await;

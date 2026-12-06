@@ -136,6 +136,13 @@ schedule on the engine, with the same timeout, retries and output capture as a s
 prints each attempt as it ends, and exits 1 unless the last attempt succeeded. It needs an admin
 token (a local engine's own token is one); see [the security model](scheduled-evals.md#security-model).
 
+A schedule never overlaps itself, so `run` refuses while a run is in progress, including the delay
+between a failed attempt and its retry, and says which:
+
+```text
+error: schedule nightly-intents is waiting to retry: attempt 1 failed (run 00001796522400000000-1-3f9c2a1e) and attempt 2 starts at 2026-12-06 02:07:00 UTC; start it again once that run ends
+```
+
 ## vigily status, stop, open, env
 
 `vigily status` prints the engine's address, version, mode, process and how it was started, and

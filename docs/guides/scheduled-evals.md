@@ -47,8 +47,10 @@ exit codes, durations, the last 64 KiB of stdout and stderr, and the eval runs e
 
 ## How a schedule runs
 
-- **No overlap.** A schedule that is still running is not started again; the fire is recorded as
-  skipped.
+- **No overlap.** A schedule with a run in progress (from its cron expression, started by hand or
+  for a prompt version, and including the delay before a retry) is not started again: a cron fire
+  is recorded as skipped, a start by hand is refused with the reason, and a prompt version waits
+  in the pending slot.
 - **Missed runs.** After downtime, `missed = "skip"` records the missed fires as skipped; `"run_once"` runs the
   latest missed fire once.
 - **Retries and timeouts.** A failed or timed-out attempt is retried after `retry_delay`, up to

@@ -319,6 +319,41 @@ async fn schedules_list_and_a_failing_run_exits_1() {
 }
 
 #[tokio::test]
+async fn schedules_run_refuses_a_schedule_waiting_to_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut flaky = schedule(dir.path(), "flaky", "exit 3", 1);
+    flaky.retry_delay = "3s".into();
+    let config = Config {
+        schedule: vec![flaky],
+        ..Default::default()
+    };
+    let c = engine(dir.path(), config).await;
+    let started = c.start_schedule_run("flaky").await.unwrap();
+    for _ in 0..50 {
+        let d = c.schedule_run("flaky", &started.id).await.unwrap();
+        if d.run.status == vigily_api::evals::ScheduleRunStatus::Failed {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let e = vigily_cli::run_schedule(&c, &mut Vec::new(), "flaky")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.starts_with(&format!(
+            "schedule flaky is waiting to retry: attempt 1 failed (run {}) and attempt 2 starts at ",
+            started.id
+        )),
+        "{e}"
+    );
+    assert!(
+        e.ends_with(" UTC; start it again once that run ends"),
+        "{e}"
+    );
+}
+
+#[tokio::test]
 async fn tokens_traces_optimize_env_and_rotation() {
     let dir = tempfile::tempdir().unwrap();
     let c = engine(dir.path(), Config::default()).await;
