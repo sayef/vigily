@@ -17,6 +17,8 @@
 //! 3. *Parameters*: a changed model is `major`; temperature moved by 0.3 or more, or to or from
 //!    0, is `moderate`; a lowered or new `max_tokens` is `moderate`; anything else is `minor`. See
 //!    [`parameters`].
+//! 4. *Semantic*, only with an embeddings provider: the meaning of each paragraph against its
+//!    best counterpart. See [`crate::semantic`]; [`with_semantic`] adds it to a verdict.
 //!
 //! Edit size predicts the effect of a change poorly, so these levels sort and explain changes;
 //! they never say whether a version is better. Only evaluations say that.
@@ -181,16 +183,16 @@ fn compare_text(a: &str, b: &str, t: &Thresholds) -> (DriftLevel, f64, u32) {
 
 /// One message of a version (a text template is one message, `template`).
 #[derive(Clone, Debug)]
-struct Message<'a> {
-    role: &'a str,
-    content: &'a str,
+pub(crate) struct Message<'a> {
+    pub(crate) role: &'a str,
+    pub(crate) content: &'a str,
     /// Its position among the version's entries.
-    index: usize,
+    pub(crate) index: usize,
     /// `system`, `user #2`, `template`.
-    name: String,
+    pub(crate) name: String,
 }
 
-fn messages(v: &PromptVersion) -> Vec<Message<'_>> {
+pub(crate) fn messages(v: &PromptVersion) -> Vec<Message<'_>> {
     match &v.template {
         Template::Text(t) => vec![Message {
             role: "template",
@@ -767,6 +769,24 @@ fn message_sentence(m: &MessageChange) -> String {
     }
 }
 
+/// The sentence for the semantic check.
+fn semantic_sentence(m: &SemanticCheck) -> String {
+    let at = m
+        .chunks
+        .first()
+        .map(|c| match (&c.from, &c.to) {
+            (_, Some(to)) if c.from.is_none() => format!("; {to} is new"),
+            (Some(from), None) => format!("; {from} was removed"),
+            (_, Some(to)) => format!(", most in {to}"),
+            _ => String::new(),
+        })
+        .unwrap_or_default();
+    format!(
+        "Meaning moved (mean distance {:.2}, largest {:.2}{at}, by {}).",
+        m.mean_distance, m.max_distance, m.model
+    )
+}
+
 /// How a pair reads in a summary: `previous version`, `production`, `cumulative`.
 pub fn pair_text(pair: &str) -> String {
     match pair {
@@ -790,6 +810,11 @@ fn static_explanation(checks: &[DriftCheck]) -> Vec<(DriftLevel, String)> {
             }
             DriftCheck::Text(t) => {
                 lines.extend(t.messages.iter().map(|m| (m.level, message_sentence(m))))
+            }
+            DriftCheck::Semantic(m) => {
+                if let Some(l) = m.level.filter(|l| *l > DriftLevel::Cosmetic) {
+                    lines.push((l, semantic_sentence(m)));
+                }
             }
             DriftCheck::Behaviour(_) | DriftCheck::Outputs(_) | DriftCheck::Other => {}
         }
@@ -1485,12 +1510,17 @@ pub async fn compare_cached(
         }
     }
     let mut d = verdict(a, b, pair, t, crate::store::now_micros());
-    // New thresholds change the static checks only: the evaluations and production evidence
-    // stay.
+    // New thresholds change the static checks only: the evaluations, the semantic check and
+    // production evidence stay.
     let kept: Vec<DriftCheck> = old
         .into_iter()
         .flat_map(|o| o.checks)
-        .filter(|c| matches!(c, DriftCheck::Behaviour(_) | DriftCheck::Outputs(_)))
+        .filter(|c| {
+            matches!(
+                c,
+                DriftCheck::Behaviour(_) | DriftCheck::Semantic(_) | DriftCheck::Outputs(_)
+            )
+        })
         .collect();
     if !kept.is_empty() {
         d.checks.extend(kept);
@@ -1498,6 +1528,30 @@ pub async fn compare_cached(
     }
     store(rs, &d).await?;
     Ok(d)
+}
+
+/// The semantic check of a verdict, if it has one.
+pub fn semantic_of(d: &PromptDrift) -> Option<&SemanticCheck> {
+    d.checks.iter().find_map(|c| match c {
+        DriftCheck::Semantic(s) => Some(s),
+        _ => None,
+    })
+}
+
+/// The verdict with `check` as its semantic check (none: without one). The semantic check goes
+/// after the static checks and before the behavioural evidence.
+pub fn with_semantic(mut d: PromptDrift, check: Option<SemanticCheck>) -> PromptDrift {
+    d.checks.retain(|c| !matches!(c, DriftCheck::Semantic(_)));
+    if let Some(s) = check {
+        let at = d
+            .checks
+            .iter()
+            .position(|c| matches!(c, DriftCheck::Behaviour(_) | DriftCheck::Other))
+            .unwrap_or(d.checks.len());
+        d.checks.insert(at, DriftCheck::Semantic(s));
+    }
+    finish(&mut d);
+    d
 }
 
 /// The quantile `q` of sorted values (linear interpolation).
@@ -1578,6 +1632,103 @@ mod tests {
             resolved: None,
             upstream_deleted: false,
         }
+    }
+
+    #[test]
+    fn a_verdict_accounts_for_semantic_traces_and_outputs_checks() {
+        let (a, b) = (
+            v(1, json!("Answer briefly.")),
+            v(2, json!("Answer briefly.")),
+        );
+        let mut d = verdict(&a, &b, PAIR_PREVIOUS, &Thresholds::default(), 0);
+        assert_eq!(d.level, DriftLevel::Unchanged);
+        d.checks.push(DriftCheck::Semantic(SemanticCheck {
+            level: Some(DriftLevel::Moderate),
+            max_distance: 0.3,
+            mean_distance: 0.2,
+            model: "example-embed".into(),
+            model_digest: "d".into(),
+            calibrated: true,
+            thresholds: None,
+            thresholds_from: None,
+            chunks_from: 1,
+            chunks_to: 1,
+            unmatched: 0,
+            chunks: Vec::new(),
+        }));
+        let windows = TraceWindows {
+            label: "production".into(),
+            moved_at: 0,
+            from_start: 0,
+            to_end: 1,
+            complete: true,
+            n_from: 120,
+            n_to: 120,
+        };
+        let traces = BehaviourCheck {
+            verdict: BehaviourVerdict::Regressed,
+            suite: TRACES_SUITE.into(),
+            experiment: None,
+            dataset: None,
+            from_runs: Vec::new(),
+            to_run: String::new(),
+            scores: vec![ScoreChange {
+                score: "helpfulness".into(),
+                verdict: BehaviourVerdict::Regressed,
+                from: 0.8,
+                to: 0.6,
+                delta: -0.2,
+                n: 120,
+                higher_is_better: true,
+                test: Some("mann-whitney u".into()),
+                p: Some(1e-9),
+                p_adjusted: Some(1e-9),
+                rank_biserial: Some(-0.8),
+                mde: Some(0.03),
+                min_effect: 0.02,
+                regressions: 0,
+                fixed: 0,
+                note: None,
+            }],
+            segments: Vec::new(),
+            source: BehaviourSource::Traces,
+            windows: Some(windows.clone()),
+        };
+        let mut refusal = crate::drift::feature_drift(
+            &[&vigily_api::evals::FeatureSample {
+                run_id: String::new(),
+                feature: "refusal".into(),
+                values: vec![json!("no"); 120],
+            }],
+            &vigily_api::evals::FeatureSample {
+                run_id: String::new(),
+                feature: "refusal".into(),
+                values: (0..120)
+                    .map(|i| json!(if i % 4 == 0 { "yes" } else { "no" }))
+                    .collect(),
+            },
+        );
+        refusal.level = crate::drift::Level::Drift;
+        let outputs = OutputsCheck {
+            level: crate::drift::Level::Drift,
+            windows,
+            features: vec![refusal],
+        };
+        let d = with_traces(d, Some(traces), Some(outputs));
+        // The semantic level counts toward the verdict's; the behaviour comes from the traces.
+        assert_eq!(d.level, DriftLevel::Moderate);
+        assert_eq!(d.behaviour, Some(BehaviourVerdict::Regressed));
+        let e = &d.explanation;
+        assert!(e[0].starts_with("helpfulness fell"), "{e:?}");
+        assert!(e[1].starts_with("Outputs: refusal shifted"), "{e:?}");
+        assert!(e.iter().any(|l| l.starts_with("Observational:")), "{e:?}");
+        assert!(e.iter().any(|l| l.starts_with("Meaning moved")), "{e:?}");
+        assert!(d.summary.contains("moderate change"), "{}", d.summary);
+        // The semantic check stays beside the production evidence.
+        assert!(d
+            .checks
+            .iter()
+            .any(|c| matches!(c, DriftCheck::Semantic(_))));
     }
 
     #[test]

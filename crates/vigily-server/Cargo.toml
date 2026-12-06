@@ -25,6 +25,8 @@ azure = ["vigily-core/azure"]
 vigily-api.workspace = true
 vigily-core.workspace = true
 vigily-ui.workspace = true
+# The embeddings provider implements vigily-core's async `Embedder` trait.
+async-trait.workspace = true
 axum.workspace = true
 parking_lot.workspace = true
 serde.workspace = true

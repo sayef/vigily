@@ -7,6 +7,12 @@
 //! feature, so routing rules can wait for a drift to persist. Failed schedules raise alerts too
 //! (see [`crate::scheduler`]).
 //!
+//! **Slow drift.** The same check runs a CUSUM on each score's per-run means (see
+//! [`vigily_core::trend`]). When the newest run takes it across its limit, and that run's own test
+//! ran (its results arrived) without finding drift on the score, a `behaviour_drift` alert with `trend: true` and the
+//! estimated `change_point` goes out once per change (dedupe `trend/{suite}/{score}/{change run}`),
+//! critical when the shift is at least twice the score's minimum effect.
+//!
 //! The same tick checks prompts ([`crate::prompt_watch::tick`]): the behaviour of prompt versions
 //! evaluated in a prompt suite, and static prompt alerts held while linked schedules run.
 //!
@@ -17,8 +23,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use parking_lot::Mutex;
+use vigily_api::evals::ChangePoint;
 use vigily_core::drift::{self, DriftConfig, Level};
 use vigily_core::evals::{self, Alert, AlertKind, Severity};
+use vigily_core::trend;
 use vigily_core::RunStatus;
 
 use crate::AppState;
@@ -193,9 +201,38 @@ async fn check_suite(
                 prompt: None,
                 prompt_versions: None,
                 prompt_drift: None,
+                trend: None,
+                change_point: None,
             },
         )
         .await as usize;
+    }
+    // The run's own verdict per score: `true` when it drifted.
+    let judged: std::collections::HashMap<String, bool> = behaviour
+        .iter()
+        .find(|(r, _)| *r == run.run_id)
+        .map(|(_, v)| v.values().map(|d| (d.score.clone(), d.drifted)).collect())
+        .unwrap_or_default();
+    for (score, t) in trend::suite_trends(suite, &baseline, &cfg) {
+        // Only after the run's own test ran (its results may still be arriving), and found
+        // nothing: a drop it found has its own alert.
+        if judged.get(&score) != Some(&false) {
+            continue;
+        }
+        for shift in t.shifts.iter().filter(|x| x.alarm_run == run.run_id) {
+            let change_name = suite
+                .runs
+                .iter()
+                .find(|r| r.run_id == shift.change_run)
+                .map_or_else(|| shift.change_run.clone(), |r| r.name.clone());
+            let mut alert = trend_alert(&t, shift, &label, &change_name);
+            alert.suite = Some(suite.key.clone());
+            alert.run_id = Some(run.run_id.clone());
+            alert.schedule = suite.schedule.clone();
+            alert.experiment = suite.experiment.clone();
+            alert.dedupe = format!("trend/{}/{score}/{}", suite.key, shift.change_run);
+            raised += notify(state, alert).await as usize;
+        }
     }
     let data = drift::data_history(&*state.records, suite, &baseline, cfg).await?;
     let features: &[drift::FeatureDrift] = data
@@ -254,12 +291,83 @@ async fn check_suite(
                 prompt: None,
                 prompt_versions: None,
                 prompt_drift: None,
+                trend: None,
+                change_point: None,
             },
         )
         .await as usize;
     }
     checked.0.lock().insert(key, count);
     Ok(raised)
+}
+
+/// The alert of a slow drift: a `behaviour_drift` with `trend: true` and the change point. The
+/// caller sets the suite, run, schedule, experiment and dedupe key. `on` names the suite (or the
+/// prompt), `change_name` the run at the change point.
+pub fn trend_alert(
+    t: &trend::ScoreTrend,
+    s: &trend::TrendShift,
+    on: &str,
+    change_name: &str,
+) -> Alert {
+    let score = &t.score;
+    let min = t.min_effect.unwrap_or(0.0);
+    let moving = if t.higher_is_better {
+        "falling"
+    } else {
+        "rising"
+    };
+    let reference = if t.reference == "pinned" {
+        "the pinned runs"
+    } else {
+        "its first runs"
+    };
+    Alert {
+        id: String::new(),
+        kind: AlertKind::BehaviourDrift,
+        severity: if min > 0.0 && s.delta.abs() >= 2.0 * min {
+            Severity::Critical
+        } else {
+            Severity::Warning
+        },
+        title: format!("{score} {moving} slowly on {on}"),
+        detail: format!(
+            "{score} averaged {} over the {} runs since {change_name} ({}), against {} for {reference} \
+             (difference {}). No single run's test counted it as drift. The cumulative sum toward \
+             worse reached {:.1} standard deviations, above its limit of {:.0} (σ = {}, allowance {} \
+             = half the minimum effect {}). Pin a new baseline once the change is understood.",
+            fmt(s.mean),
+            s.runs,
+            crate::evals_api::utc(s.change_at),
+            fmt(s.target),
+            fmt(s.delta),
+            s.statistic,
+            s.limit,
+            fmt(s.sigma),
+            fmt(min * trend::TREND_ALLOWANCE),
+            fmt(min),
+        ),
+        suite: None,
+        run_id: Some(s.alarm_run.clone()),
+        schedule: None,
+        created_at: 0,
+        acknowledged_at: None,
+        dedupe: String::new(),
+        delivered: None,
+        deliveries: None,
+        experiment: None,
+        suite_name: Some(on.to_string()),
+        consecutive: Some(s.runs),
+        prompt: None,
+        prompt_versions: None,
+        prompt_drift: None,
+        trend: Some(true),
+        change_point: Some(ChangePoint {
+            run_id: s.change_run.clone(),
+            created_at: s.change_at,
+            version: s.from_version,
+        }),
+    }
 }
 
 /// The drift thresholds of the configuration.

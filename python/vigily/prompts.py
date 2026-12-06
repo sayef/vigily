@@ -303,7 +303,8 @@ def diff(
     each check under ``checks``, a one-line ``summary``, the ``explanation`` lines and the
     side-by-side ``blocks``. Without ``to_version``, the newest version; without
     ``from_version``, the version labelled ``production`` when that is another one, else the
-    version before. ``behaviour`` is set when both versions were evaluated."""
+    version before. ``behaviour`` is set when both versions were evaluated; ``checks`` holds a
+    ``semantic`` check when the engine has an embeddings provider configured."""
     query = {"from": from_version, "to": to_version}
     conn = _sender.connection(repo)
     return dict(

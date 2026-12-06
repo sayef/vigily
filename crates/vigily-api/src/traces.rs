@@ -587,6 +587,9 @@ pub struct TracesQuery {
     pub q: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eval_item: Option<String>,
+    /// Traces that used a prompt: `support/answer`, or one version, `support/answer@8`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
     #[serde(default = "default_traces_limit")]
     pub limit: usize,
     #[serde(default)]
@@ -607,6 +610,7 @@ impl Default for TracesQuery {
             until: None,
             q: String::new(),
             eval_item: None,
+            prompt: None,
             limit: default_traces_limit(),
             offset: 0,
         }

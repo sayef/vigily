@@ -8,6 +8,9 @@
 //! label moved back and forth from sending the same alert twice. Template text never goes into an
 //! alert; receivers fetch the diff with a token.
 //!
+//! With an embeddings provider configured, each pair also gets the semantic check
+//! ([`crate::embeddings`]), whose level counts like the static checks' levels.
+//!
 //! **Linked schedules.** A prompt's linked schedules (its settings' `schedules`, and every
 //! configured schedule whose `prompt` names it) start once per version, with
 //! `VIGILY_PROMPT=name@N`, when version N is created or a watched label moves to it. While they
@@ -30,6 +33,12 @@
 //! compared in every case, and a descriptor that drifted sends one warning,
 //! `prompt/{name}/{from}->{to}/outputs`. A move is checked again when its evidence grows or its
 //! window closes.
+//!
+//! **Slow drift.** The same tick runs a CUSUM on each prompt suite's per-run means across versions
+//! (see [`vigily_core::trend`]), against its first `window` runs. An alarm at the suite's newest
+//! run sends a `behaviour_drift` alert with `trend: true`, the prompt and the versions at the
+//! change point and at the alarm. A prompt suite whose runs are exactly an evaluation suite's is
+//! left to the suite's own check, so one drift sends one alert.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -37,7 +46,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use vigily_api::evals::{Alert, AlertKind, ScheduleRunStatus, Severity};
 use vigily_api::prompts::PromptRef;
-use vigily_api::prompts::{PromptQuery, PromptVersion, PromptsQuery};
+use vigily_api::prompts::{PromptQuery, PromptSuite, PromptVersion, PromptsQuery};
 use vigily_core::drift::Level;
 use vigily_core::prompt_drift::{
     self, BehaviourSource, BehaviourVerdict, DriftCheck, DriftLevel, DriftSummary,
@@ -150,6 +159,8 @@ pub fn static_alert(d: &PromptDrift) -> Alert {
             summary: d.summary.clone(),
             explanation: d.explanation.iter().take(ALERT_LINES).cloned().collect(),
         }),
+        trend: None,
+        change_point: None,
     }
 }
 
@@ -197,8 +208,10 @@ async fn check(state: &AppState, c: &Change) -> vigily_core::Result<Vec<PromptDr
         let mut verdicts = Vec::new();
         for (pair, from, _) in pairs {
             let from = version(state, name, from).await?;
-            verdicts
-                .push(prompt_drift::compare_cached(rs, &from, &to, &pair, &eff.thresholds).await?);
+            let d = prompt_drift::compare_cached(rs, &from, &to, &pair, &eff.thresholds).await?;
+            verdicts.push(
+                crate::embeddings::apply(state, d, &from, &to, &eff, &settings.embeddings).await,
+            );
         }
         // The highest level; on a tie, the first pair (labels, then previous, then cumulative).
         let top = verdicts
@@ -522,7 +535,12 @@ async fn behaviour_tick(
                 prompt_drift::put_summary(rs, &p.name, &DriftSummary::from(&d)).await?;
             }
         }
-        seen.lock().insert(p.name.clone(), sig);
+        let (n, complete) = trend_alerts(state, &snap, &p.name, &cfg, eff.window).await;
+        raised += n;
+        // A run whose results are still arriving is looked at again on the next tick.
+        if complete {
+            seen.lock().insert(p.name.clone(), sig);
+        }
     }
     Ok(raised)
 }
@@ -615,6 +633,93 @@ async fn traces_tick(
         seen.lock().insert(key, sig);
     }
     Ok(raised)
+}
+/// The prompt suites of `name` that are not also an evaluation suite with the same runs (those
+/// get their trend alerts from the suite).
+pub fn own_prompt_suites(snap: &vigily_core::Snapshot, name: &str) -> Vec<PromptSuite> {
+    let suites: Vec<BTreeSet<String>> = vigily_core::drift::suites(snap)
+        .into_iter()
+        .map(|s| {
+            s.runs
+                .into_iter()
+                .filter(|r| r.status == RunStatus::Finished)
+                .map(|r| r.run_id)
+                .collect()
+        })
+        .collect();
+    prompts::links(snap, &[], name, None)
+        .suites
+        .into_iter()
+        .filter(|p| {
+            let runs: BTreeSet<String> = p
+                .runs
+                .iter()
+                .filter(|r| r.status == RunStatus::Finished)
+                .map(|r| r.run_id.clone())
+                .collect();
+            !suites.contains(&runs)
+        })
+        .collect()
+}
+
+/// Slow-drift alerts of the prompt suites of `name`: a CUSUM alarm at a suite's newest finished
+/// run sends a `behaviour_drift` alert with `trend: true`, the prompt and the versions at the
+/// change point and the alarm, once per change (`trend/prompt/{suite}/{score}/{change run}`).
+/// Answers the alerts raised, and whether every suite's newest run had its results.
+async fn trend_alerts(
+    state: &AppState,
+    snap: &vigily_core::Snapshot,
+    name: &str,
+    cfg: &vigily_core::drift::DriftConfig,
+    window: usize,
+) -> (usize, bool) {
+    let mut raised = 0;
+    let mut complete = true;
+    for ps in own_prompt_suites(snap, name) {
+        let Some(newest) = ps
+            .runs
+            .iter()
+            .rev()
+            .find(|r| r.status == RunStatus::Finished)
+        else {
+            continue;
+        };
+        // Results may still be arriving; the tick sees the run again when they have.
+        let has_results = state
+            .records
+            .keys(&format!("res/{}/", newest.run_id))
+            .await
+            .is_ok_and(|k| !k.is_empty());
+        if !has_results {
+            complete = false;
+            continue;
+        }
+        for (score, t) in vigily_core::trend::prompt_suite_trends(snap, &ps, cfg, window) {
+            for shift in t.shifts.iter().filter(|x| x.alarm_run == newest.run_id) {
+                let change_name = ps
+                    .runs
+                    .iter()
+                    .find(|r| r.run_id == shift.change_run)
+                    .map_or_else(|| shift.change_run.clone(), |r| r.name.clone());
+                let on = match (&ps.dataset, &ps.experiment) {
+                    (Some(d), _) => format!("{name} ({d})"),
+                    (None, Some(e)) => format!("{name} ({e})"),
+                    _ => name.to_string(),
+                };
+                let mut alert = crate::monitor::trend_alert(&t, shift, &on, &change_name);
+                alert.suite = Some(ps.key.clone());
+                alert.experiment = ps.experiment.clone();
+                alert.prompt = Some(name.to_string());
+                if let (Some(from), Some(to)) = (shift.from_version, shift.to_version) {
+                    alert.prompt_versions = Some(VersionPair { from, to });
+                    alert.title = format!("{} (v{from} → v{to})", alert.title);
+                }
+                alert.dedupe = format!("trend/prompt/{}/{score}/{}", ps.key, shift.change_run);
+                raised += crate::monitor::notify(state, alert).await as usize;
+            }
+        }
+    }
+    (raised, complete)
 }
 
 async fn held_tick(state: &AppState) -> vigily_core::Result<usize> {

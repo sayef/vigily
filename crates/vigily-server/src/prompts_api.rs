@@ -16,8 +16,11 @@
 //! | `GET /api/v1/prompts/{name}/drift`               | read   | Every verdict computed for the prompt, newest first |
 //! | `GET /api/v1/prompts/{name}/calibration`         | read   | The text distance of each step of the history |
 //! | `GET /api/v1/prompts/{name}/outputs`             | read   | Each version's production output descriptors and scores (`?days=`, 30 by default) |
-//! | `GET /api/v1/prompts/settings`                   | read   | Drift thresholds, watched labels and alert settings |
+//! | `GET /api/v1/prompts/{name}/trends`              | read   | Slow drift of each prompt suite's scores across versions |
+//! | `GET /api/v1/prompts/settings`                   | read   | Drift thresholds, watched labels, the embeddings provider and alert settings |
 //! | `PUT /api/v1/prompts/settings`                   | admin  | Replaces them (`version` as read; 409 when stale) |
+//!
+//! The embeddings provider's status and calibration are served by [`crate::embeddings`].
 //!
 //! Names hold `/` for folders; in a path, send it as `%2F` (`prompts/support%2Fanswer`). Prompts
 //! imported by a connector answer 409 `prompt_imported` to pushes and label changes. Every new
@@ -37,7 +40,8 @@ use axum::{Extension, Json, Router};
 use serde::de::DeserializeOwned;
 use vigily_api::code;
 use vigily_api::prompt_drift::{
-    Calibration, DiffQuery, DriftLevel, PromptDrift, PromptDrifts, PromptOutputs, PromptSettings,
+    Calibration, DiffQuery, DriftLevel, EmbeddingProvider, EmbeddingSettings, PromptDrift,
+    PromptDrifts, PromptOutputs, PromptSettings, PromptSuiteTrends, PromptTrends,
 };
 use vigily_api::prompts::{
     LinksQuery, NewPromptVersion, Prompt, PromptAction, PromptDeleted, PromptEvent, PromptEvents,
@@ -67,6 +71,7 @@ pub fn routes() -> Scoped {
                 .route("/prompts/{name}/drift", get(drift))
                 .route("/prompts/{name}/calibration", get(calibration))
                 .route("/prompts/{name}/outputs", get(outputs))
+                .route("/prompts/{name}/trends", get(trends))
                 .route("/prompts/settings", get(get_settings)),
         )
         .ingest(
@@ -129,8 +134,13 @@ async fn audit_change(s: &AppState, c: &Change) {
 }
 
 async fn list(State(s): State<Arc<AppState>>, Query(q): Query<PromptsQuery>) -> ApiResult<Prompts> {
+    let list = prompts::prompts(&*s.records, &q).await?;
+    let traces = crate::traces_api::summaries(&s).await?;
+    let mut links = prompts::link_counts(&s.catalog.snapshot(), &traces);
+    links.retain(|name, _| list.iter().any(|p| &p.name == name));
     Ok(Json(Prompts {
-        prompts: prompts::prompts(&*s.records, &q).await?,
+        prompts: list,
+        links,
     }))
 }
 
@@ -300,9 +310,12 @@ async fn diff(
         version_of(&s, &name, from).await?,
         version_of(&s, &name, to).await?,
     );
-    let eff = prompt_drift::settings(&*s.records).await?.effective(&name);
+    let settings = prompt_drift::settings(&*s.records).await?;
+    let eff = settings.effective(&name);
     let pair = prompt_drift::pair_name(&head, from, to, &eff.watched_labels);
-    let mut d = prompt_drift::compare_cached(&*s.records, &a, &b, &pair, &eff.thresholds).await?;
+    let d = prompt_drift::compare_cached(&*s.records, &a, &b, &pair, &eff.thresholds).await?;
+    // The semantic check, when a provider is configured; its vectors are cached by text.
+    let mut d = crate::embeddings::apply(&s, d, &a, &b, &eff, &settings.embeddings).await;
     // Behavioural evidence, when a prompt suite evaluated both versions.
     // Fresh runs: a diff asked for right after an evaluation should see it.
     let snap = s.catalog.refresh().await?;
@@ -385,6 +398,30 @@ async fn outputs(
             .await?,
     ))
 }
+async fn trends(
+    State(s): State<Arc<AppState>>,
+    Path(name): Path<String>,
+) -> ApiResult<PromptTrends> {
+    vigily_api::prompts::check_name(&name)
+        .map_err(|m| ApiError::new(StatusCode::BAD_REQUEST, m))?;
+    let snap = s.catalog.refresh().await?;
+    let window = prompt_drift::settings(&*s.records)
+        .await?
+        .effective(&name)
+        .window;
+    let cfg = crate::monitor::drift_config(&s);
+    let suites = prompts::links(&snap, &[], &name, None)
+        .suites
+        .into_iter()
+        .map(|ps| PromptSuiteTrends {
+            trends: vigily_core::trend::prompt_suite_trends(&snap, &ps, &cfg, window),
+            key: ps.key,
+            experiment: ps.experiment,
+            dataset: ps.dataset,
+        })
+        .collect();
+    Ok(Json(PromptTrends { name, suites }))
+}
 
 async fn get_settings(State(s): State<Arc<AppState>>) -> ApiResult<PromptSettings> {
     Ok(Json(prompt_drift::settings(&*s.records).await?))
@@ -458,11 +495,39 @@ fn check_settings(s: &AppState, p: &PromptSettings) -> Result<(), ApiError> {
              rank test without power)",
         ));
     }
+    check_embeddings(&p.embeddings)?;
     if p.prompts.len() > MAX_OVERRIDES {
         return Err(bad(format!("at most {MAX_OVERRIDES} prompt overrides")));
     }
     for n in p.prompts.keys() {
         vigily_api::prompts::check_name(n).map_err(bad)?;
+    }
+    Ok(())
+}
+
+/// Checks the embeddings provider: an address and a model when one is chosen, thresholds in
+/// order.
+fn check_embeddings(e: &EmbeddingSettings) -> Result<(), ApiError> {
+    if let Some(t) = &e.thresholds {
+        if !t.valid() {
+            return Err(bad(
+                "embeddings.thresholds: need 0 <= minor < moderate < major <= 2 (cosine distances)",
+            ));
+        }
+    }
+    if let Some(m) = &e.model {
+        if m.trim().is_empty() || m.len() > 200 {
+            return Err(bad("embeddings.model must be 1 to 200 characters"));
+        }
+    }
+    if let Some(u) = &e.url {
+        crate::embeddings::check_url(u).map_err(bad)?;
+    }
+    if e.provider != EmbeddingProvider::None && (e.url.is_none() || e.model.is_none()) {
+        return Err(bad(format!(
+            "embeddings provider {} needs a url and a model",
+            e.provider.as_str()
+        )));
     }
     Ok(())
 }
@@ -476,7 +541,8 @@ async fn put_settings(
         &bytes,
         "{\"version\", \"thresholds\"?: {\"text_moderate\", \"text_major\", \"temperature\"}, \
          \"watched_labels\"?, \"alert_level\"?, \"notify_on\"?, \"cumulative_days\"?, \"window\"?, \
-         \"trace_window_days\"?, \"min_traces\"?, \"prompts\"?}",
+         \"trace_window_days\"?, \"min_traces\"?, \"embeddings\"?: {\"provider\", \"url\", \"model\", \
+         \"thresholds\"?}, \"prompts\"?}",
     )?;
     check_settings(&s, &req)?;
     let _one = s.prompts_lock.lock().await;

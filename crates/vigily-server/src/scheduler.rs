@@ -342,6 +342,8 @@ async fn execute_from(
             prompt: None,
             prompt_versions: None,
             prompt_drift: None,
+            trend: None,
+            change_point: None,
         },
     )
     .await;

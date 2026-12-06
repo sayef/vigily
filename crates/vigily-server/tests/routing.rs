@@ -163,6 +163,8 @@ fn alert(kind: AlertKind, severity: Severity, dedupe: &str) -> Alert {
         prompt: None,
         prompt_versions: None,
         prompt_drift: None,
+        trend: None,
+        change_point: None,
     }
 }
 

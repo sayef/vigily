@@ -36,7 +36,7 @@ use vigily_api::client::Client;
 use vigily_api::drift::Level;
 use vigily_api::prompt_drift::{
     BehaviourSource, BehaviourVerdict, DiffBlock, DiffQuery, DiffTag, DriftCheck, DriftLevel,
-    Finding, PromptDrift,
+    Finding, PromptDrift, EMBEDDINGS_SECRET,
 };
 use vigily_api::prompts::{
     NewPromptVersion, Prompt, PromptAction, PromptKind, PromptQuery, PromptVersion, PromptsQuery,
@@ -118,6 +118,17 @@ pub enum PromptsAction {
         /// The prompt's name.
         name: String,
         /// Print the calibration as JSON instead.
+        #[arg(long)]
+        json: bool,
+    },
+    /// The embeddings provider of the semantic check: whether it is on, its model, the state of
+    /// its API key, the model's calibration and the vector cache. Configure it with
+    /// PUT /api/v1/prompts/settings, and its key with PUT /api/v1/secrets/embeddings.api_key.
+    Embeddings {
+        /// Calibrate the model again first (admin; calls the provider).
+        #[arg(long)]
+        calibrate: bool,
+        /// Print the status as JSON instead.
         #[arg(long)]
         json: bool,
     },
@@ -212,6 +223,9 @@ pub async fn prompts(c: &Client, out: &mut dyn Write, action: &PromptsAction) ->
             json,
         } => diff(c, out, name, *from, *to, *json).await,
         PromptsAction::Calibrate { name, json } => calibrate(c, out, name, *json).await,
+        PromptsAction::Embeddings { calibrate, json } => {
+            embeddings(c, out, *calibrate, *json).await
+        }
     }
 }
 
@@ -582,6 +596,29 @@ async fn diff(
                 p.level.as_str().into(),
                 clip(&findings_text(&p.findings), 80),
             ]),
+            DriftCheck::Semantic(m) => rows.push(vec![
+                "semantic".into(),
+                m.level.map_or("-", |l| l.as_str()).into(),
+                clip(
+                    &format!(
+                        "mean distance {:.3}, largest {:.3}{}; {}{}",
+                        m.mean_distance,
+                        m.max_distance,
+                        m.chunks
+                            .first()
+                            .and_then(|c| c.to.as_ref().or(c.from.as_ref()))
+                            .map(|s| format!(" ({s})"))
+                            .unwrap_or_default(),
+                        m.model,
+                        if m.level.is_none() {
+                            ", not calibrated"
+                        } else {
+                            ""
+                        }
+                    ),
+                    80,
+                ),
+            ]),
             DriftCheck::Behaviour(b) => rows.push(vec![
                 "behaviour".into(),
                 b.verdict.as_str().into(),
@@ -644,6 +681,90 @@ fn level_text(l: Level) -> &'static str {
         Level::Moderate => "moderate",
         Level::Drift => "drift",
     }
+}
+async fn embeddings(
+    c: &Client,
+    out: &mut dyn Write,
+    recalibrate: bool,
+    json: bool,
+) -> Result<ExitCode> {
+    if recalibrate {
+        c.calibrate_embeddings().await.map_err(|e| explain(e, c))?;
+    }
+    let st = c.embeddings_status().await.map_err(|e| explain(e, c))?;
+    if json {
+        writeln!(out, "{}", serde_json::to_string_pretty(&st)?)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if !st.enabled {
+        writeln!(
+            out,
+            "The semantic check is off (provider {}): prompt text stays in the engine.",
+            st.provider.as_str()
+        )?;
+        writeln!(
+            out,
+            "To turn it on, set embeddings {{provider: \"openai-compatible\", url, model}} with \
+             PUT /api/v1/prompts/settings, and a key, if the provider needs one, with \
+             PUT /api/v1/secrets/{EMBEDDINGS_SECRET}."
+        )?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    writeln!(
+        out,
+        "Provider {} at {}, model {}.",
+        st.provider.as_str(),
+        st.url.as_deref().unwrap_or("-"),
+        st.model.as_deref().unwrap_or("-")
+    )?;
+    writeln!(
+        out,
+        "API key ({EMBEDDINGS_SECRET}): {}{}.",
+        st.api_key.source,
+        st.api_key
+            .hint
+            .as_ref()
+            .map(|h| format!(", {h}"))
+            .unwrap_or_default()
+    )?;
+    match &st.calibration {
+        Some(cal) => {
+            writeln!(
+                out,
+                "Calibration ({} pairs each, {}): paraphrases median {:.3}, 95th percentile {:.3}; \
+                 different instructions median {:.3}.",
+                cal.pairs,
+                utc(cal.computed_at),
+                cal.paraphrase.p50,
+                cal.paraphrase.p95,
+                cal.different.p50
+            )?;
+            if let Some(n) = &cal.note {
+                writeln!(out, "{n}")?;
+            }
+        }
+        None => writeln!(
+            out,
+            "Not calibrated yet: the first comparison calibrates the model."
+        )?,
+    }
+    match (&st.thresholds, &st.thresholds_from) {
+        (Some(t), Some(from)) => writeln!(
+            out,
+            "Thresholds ({from}): minor above {:.3}, moderate from {:.3}, major from {:.3}.",
+            t.minor, t.moderate, t.major
+        )?,
+        _ => writeln!(
+            out,
+            "No thresholds: distances are reported without a level."
+        )?,
+    }
+    writeln!(
+        out,
+        "Cache: {} of at most {} vectors.",
+        st.cached_vectors, st.cache_limit
+    )?;
+    Ok(ExitCode::SUCCESS)
 }
 
 async fn calibrate(c: &Client, out: &mut dyn Write, name: &str, json: bool) -> Result<ExitCode> {

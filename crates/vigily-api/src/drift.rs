@@ -8,6 +8,93 @@ use serde_json::Value;
 
 use crate::model::RunStatus;
 
+/// The CUSUM's decision interval, in baseline standard deviations.
+pub const TREND_LIMIT: f64 = 5.0;
+/// The CUSUM's allowance as a share of the score's minimum effect: k = 0.5 × minimum effect.
+pub const TREND_ALLOWANCE: f64 = 0.5;
+/// The baseline standard deviation is at least this share of the minimum effect, so a nearly
+/// constant baseline does not turn one small dip into an alarm.
+pub const TREND_SIGMA_FLOOR: f64 = 0.25;
+/// Baseline runs a trend needs before it watches.
+pub const TREND_MIN_BASELINE: usize = 3;
+
+/// The CUSUM toward worse after one run, in baseline standard deviations.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TrendPoint {
+    pub run_id: String,
+    pub statistic: f64,
+}
+
+/// A slow drift: where it began and where the CUSUM crossed its limit. Both are chart markers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TrendShift {
+    /// The first run after the estimated change point.
+    pub change_run: String,
+    /// UTC microseconds.
+    pub change_at: i64,
+    /// The run at which the CUSUM crossed its limit.
+    pub alarm_run: String,
+    /// UTC microseconds.
+    pub alarm_at: i64,
+    /// Runs from the change point to the alarm, both included.
+    pub runs: u32,
+    /// The baseline mean the series was compared with.
+    pub target: f64,
+    /// The baseline standard deviation (after its floor).
+    pub sigma: f64,
+    /// The mean of the runs from the change point to the alarm.
+    pub mean: f64,
+    /// `mean` − `target`.
+    pub delta: f64,
+    /// The CUSUM at the alarm, in standard deviations.
+    pub statistic: f64,
+    /// The limit it crossed, in standard deviations.
+    pub limit: f64,
+    /// Prompt suites: the version evaluated at the change point.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_version: Option<u32>,
+    /// Prompt suites: the version evaluated at the alarm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_version: Option<u32>,
+}
+
+/// Slow drift of one score: a one-sided CUSUM, toward worse, on the per-run means.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ScoreTrend {
+    pub score: String,
+    pub higher_is_better: bool,
+    /// `pinned` (the suite's pinned runs) or `first_window` (the first `window` runs, and again
+    /// the `window` runs after each alarm).
+    pub reference: String,
+    /// The baseline runs of the current reference.
+    #[serde(default)]
+    pub baseline_runs: Vec<String>,
+    /// The current reference's mean.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<f64>,
+    /// The current reference's standard deviation (after its floor).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sigma: Option<f64>,
+    /// The minimum effect the allowance is half of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_effect: Option<f64>,
+    /// k, in score units.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowance: Option<f64>,
+    /// h, in score units.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<f64>,
+    /// The CUSUM after each watched run, oldest first.
+    #[serde(default)]
+    pub points: Vec<TrendPoint>,
+    /// Every alarm, oldest first.
+    #[serde(default)]
+    pub shifts: Vec<TrendShift>,
+    /// Why the trend is not watched yet (too few runs, no spread to judge by).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
 /// The thresholds of behaviour drift.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct DriftConfig {

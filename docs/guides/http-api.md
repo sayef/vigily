@@ -100,10 +100,10 @@ sent twice replaces points instead of adding them. A write to a deleted run is a
 | `GET /api/v1/runs/{id}/items` | read | an evaluation run's items with outputs, scores and labels |
 | `GET /api/v1/runs/{id}/results` | read | an evaluation run's stored results |
 | `GET /api/v1/suites` | read | evaluation suites (dataset and evaluator combinations) |
-| `GET /api/v1/suites/{key}` | read | a suite's history, baseline and drift |
+| `GET /api/v1/suites/{key}` | read | a suite's history, baseline and drift, and `trends`: slow drift by score with its change points and alarms ([slow drift](drift.md#slow-drift)) |
 | `GET /api/v1/suites/{key}/data-drift` | read | input drift of a suite's features |
 | `PUT /api/v1/suites/{key}/baseline` | admin | sets or clears a suite's baseline run |
-| `GET /api/v1/alerts` | read | drift alerts |
+| `GET /api/v1/alerts` | read | drift alerts; a slow drift's carries `trend: true` and `change_point: {run_id, created_at, version?}` |
 | `POST /api/v1/alerts/{id}` | admin | `{acknowledged}` → the alert |
 
 ## Schedules
@@ -121,7 +121,7 @@ sent twice replaces points instead of adding them. A write to a deleted run is a
 |---|---|---|
 | `POST /api/v1/traces/ingest` | ingest | spans in vigily's JSON form → `{stored}` |
 | `POST /v1/traces` | ingest | OpenTelemetry OTLP/HTTP (JSON), at the root where exporters expect it |
-| `GET /api/v1/traces?run=&model=&status=&since=&until=&q=` | read | trace summaries |
+| `GET /api/v1/traces?run=&model=&status=&since=&until=&q=&prompt=` | read | trace summaries; `prompt` is a prompt name (`support/answer`) or one version (`support/answer@8`) |
 | `GET /api/v1/traces/{id}` | read | one trace with its spans and `scores` |
 | `POST /api/v1/traces/scores` | ingest | `{scores}`: each `{trace_id, name, value, span_id?, id?, at?}` → `{accepted, linked}` |
 | `GET /api/v1/tracing/policy?project=` | read | the payload policy a client applies before sending |
@@ -161,7 +161,7 @@ newest version and cannot be set. The `vigily prompts` commands use these routes
 
 | Method and path | Scope | Answer |
 |---|---|---|
-| `GET /api/v1/prompts?folder=&tag=&source=&q=` | read | `{prompts}`: each `{name, kind, latest_version, labels, tags, source, connector?, created_at, updated_at, drift?}`, by name |
+| `GET /api/v1/prompts?folder=&tag=&source=&q=` | read | `{prompts, links}`: each prompt `{name, kind, latest_version, labels, tags, source, connector?, created_at, updated_at, drift?}`, by name; `links` maps a listed name to `{eval_runs, runs, suites, traces}` over its versions (names without links are left out) |
 | `POST /api/v1/prompts` | ingest | `{name, template, kind?, model?, params?, config?, commit_message?, labels?, tags?}` → 201 with the new version, or 200 with the newest version when the content is the same (`created: false`) |
 | `GET /api/v1/prompts/{name}?version=&label=` | read | one version; neither parameter means `production` when it is set, else the newest version |
 | `GET /api/v1/prompts/{name}/versions` | read | `{prompt, versions}`: the head and each version's `{version, labels, model?, commit_message?, author?, created_at, content_hash, changes?, drift?}`, newest first |
@@ -174,8 +174,11 @@ newest version and cannot be set. The `vigily prompts` commands use these routes
 | `GET /api/v1/prompts/{name}/drift` | read | `{name, verdicts}`: every verdict computed for the prompt, newest `to` first |
 | `GET /api/v1/prompts/{name}/calibration` | read | `{name, steps, quantiles, thresholds, levels}`: the text distance of each step of the history |
 | `GET /api/v1/prompts/{name}/outputs?days=` | read | `{name, days, versions}`: per version `{version, outputs, descriptors, scores, first_at?, last_at?}` over the last `days` (30, at most 365), newest version first: the mean of each output descriptor and each score (`{mean, n}`) of the version's production traces |
+| `GET /api/v1/prompts/{name}/trends` | read | `{name, suites}`: per prompt suite `{key, experiment?, dataset?, trends}`, slow drift of each score across versions ([slow drift](drift.md#slow-drift)); shifts add `from_version` and `to_version` |
 | `GET /api/v1/prompts/settings` | read | the drift settings (below) |
 | `PUT /api/v1/prompts/settings` | admin | the whole settings with the `version` read → the saved settings; 409 when they changed since |
+| `GET /api/v1/prompts/settings/embeddings` | read | the embeddings provider of the semantic check: `{provider, enabled, url?, model?, model_digest?, api_key, calibration?, thresholds?, thresholds_from?, cached_vectors, cache_limit}`; `api_key` is a secret state, never the key |
+| `POST /api/v1/prompts/settings/embeddings/calibrate` | admin | calibrates the model again → the calibration; 409 without a provider, 502 when the provider fails |
 
 A path names the prompt with each `/` written as `%2F` (`/api/v1/prompts/support%2Fanswer`). A name
 is 1 to 200 letters, digits, `.`, `_`, `-` and `/`, with `/` only between folder names; a label is 1
@@ -266,6 +269,10 @@ A verdict:
 | parameters | `model` changed (any difference, a dated suffix included) | major |
 | parameters | `temperature` moved by 0.3 or more, or to or from 0; `max_tokens` lowered or added | moderate |
 | parameters | any other `params` or `config` key | minor |
+| semantic | mean distance from the `major` threshold | major |
+| semantic | mean distance from `moderate`, or one pair of chunks from `moderate` | moderate |
+| semantic | above `minor` | minor |
+| semantic | at most `minor` | cosmetic |
 
 **Text.** Each message is compared with its counterpart: by role and position when a role has as
 many messages in both versions, else the closest pairs first. Messages without a counterpart are
@@ -281,6 +288,38 @@ Text size predicts the effect of an edit poorly, so the levels sort and explain 
 say whether the new version is better. A verdict is kept with the digest of the thresholds it used
 and computed again after they change. `vigily prompts calibrate` shows how far each step of a
 prompt's history moved its text, to set the thresholds from.
+
+**Semantic.** Off until the settings name an embeddings provider (`embeddings`, below): it is the
+only check that sends prompt text out of the engine. With one, the verdict adds:
+
+```json
+{"check": "semantic", "level": "minor", "max_distance": 0.1803, "mean_distance": 0.0712,
+ "model": "example-embed", "model_digest": "a7a6529934f5c5b1", "calibrated": true,
+ "thresholds": {"minor": 0.0611, "moderate": 0.2034, "major": 0.4127},
+ "thresholds_from": "calibration", "chunks_from": 3, "chunks_to": 3, "unmatched": 0,
+ "chunks": [{"from": "system ¶2", "to": "system ¶2", "distance": 0.1803, "words": 34}]}
+```
+
+Each version is split into its messages, each message into paragraphs (blank lines separate them),
+and a paragraph over 200 words into even pieces, since small embedding models truncate at 256 word
+pieces. The chunks are normalised like the text check's, so whitespace and renamed variables do not
+count. Chunks with the same text pair up without being embedded; the rest are embedded,
+L2-normalised and aligned by cosine similarity (the Hungarian method up to 50 chunks a side, the
+closest pairs first above). A distance is 1 − cos. `max_distance` is the largest of an aligned
+pair; `mean_distance` weights every pair by its share of the words of both versions, and a chunk
+without a partner (a paragraph added or removed) counts as 1. The level is the mean's, raised to
+`moderate` at most by the largest pair: one paragraph whose meaning moved is a real change, but a
+`major` one needs most of the prompt to move. `chunks` lists the ten largest distances by section
+(`system ¶2`), never their text.
+
+Cosine values depend on the model, so the thresholds come from a calibration: on its first use the
+engine embeds a built-in set of 40 synthetic instructions written twice (paraphrase pairs) and 40
+pairs of different instructions, and sets `minor` at the paraphrase median, `moderate` at the
+paraphrase 95th percentile and `major` at the different-instruction median. A model that does not
+separate the two sets, or a calibration that could not run, leaves the check without a `level`;
+`thresholds` in the settings replace the calibration. Vectors are cached by text and model, so a
+label moved between known versions costs no call. A provider that fails or is refused leaves the
+verdict without the check and is logged; it never fails a push.
 
 `blocks` (the diff route only) holds one block per message, `{message, from_role?, to_role?,
 lines}`, removed messages where they were; each line is `{tag: equal|delete|insert, old?, new?,
@@ -386,17 +425,32 @@ that end without one (or a day passing) send it.
  "thresholds": {"text_moderate": 0.05, "text_major": 0.25, "temperature": 0.3},
  "watched_labels": ["production"], "alert_level": "moderate", "notify_on": [],
  "cumulative_days": 30, "window": 7, "trace_window_days": 7, "min_traces": 50,
+ "embeddings": {"provider": "openai-compatible", "url": "https://embeddings.example.com",
+                "model": "example-embed"},
  "prompts": {"support/answer": {"alert_level": "major", "watched_labels": ["production", "staging"],
-                                "thresholds": {"text_moderate": 0.1, "text_major": 0.4, "temperature": 0.3}}}}
+                                "thresholds": {"text_moderate": 0.1, "text_major": 0.4, "temperature": 0.3}},
+             "legal/terms": {"semantic": false}}}
 ```
 
 `prompts` overrides `thresholds`, `watched_labels`, `alert_level` and `notify_on` per prompt name,
-and lists its linked `schedules` (each must exist in the configuration). `window` (1 to 100) is how
+lists its linked `schedules` (each must exist in the configuration), and with `semantic: false`
+keeps that prompt's text out of the semantic check. `window` (1 to 100) is how
 many runs of the older version form the behavioural baseline. `trace_window_days` (1 to 90) and
 `min_traces` (10 to 100 000) set the windows and the fewest scored traces per window of
 production evidence.
 `alert_level` is `cosmetic`, `minor`, `moderate` or `major`. The thresholds need `0 < text_moderate <
 text_major <= 1`, and `cumulative_days` 1 to 365. Saving writes `prompts.settings` to the audit trail.
+
+`embeddings.provider` is `none` (the default: no semantic check) or `openai-compatible`: any
+endpoint that answers `POST /v1/embeddings` with `{"model", "input": [texts]}` the way the OpenAI
+API does, hosted or local (Text Embeddings Inference, a sentence-transformers server, ...). `url` is
+the base address, one ending in `/v1`, or the full endpoint, http or https without credentials;
+`model` is sent as given. `thresholds: {minor, moderate, major}` (cosine distances, `0 <= minor <
+moderate < major <= 2`) replace the calibration. The key, when the provider needs one, is the
+secret `embeddings.api_key` (`PUT /api/v1/secrets/embeddings.api_key`), sent as a bearer token. In
+server mode the provider's host passes the same internal-address check as webhooks, so a local
+embeddings server needs `[network] allow_private_networks`. Calibrating writes
+`prompts.embeddings.calibrated` to the audit trail.
 
 ## Connectors
 

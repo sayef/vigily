@@ -67,6 +67,18 @@ compared with a **baseline**: runs you pin, or the last seven runs that did not 
 
 [Drift methods](guides/drift.md) gives the statistics and thresholds.
 
+## Prompts
+
+A prompt is a name (`support/answer`; slashes form folders) with immutable versions and labels,
+such as `production`, that move between them. Each new version and each move of a watched label is
+compared with the version before it, the version the label left and the last evaluated version.
+The comparison grades the change from cosmetic to major by its structure, text and parameters, and,
+once a prompt suite has evaluated both versions, says whether the scores regressed, improved or held.
+In the web app, **Prompts** lists every prompt with its last verdict; a prompt's page shows its
+versions and label moves, and any two versions open side by side with the verdict and its evidence.
+Prompts kept in Langfuse are imported read-only by a connector (Settings → Connectors), and the
+thresholds and alert level are in Settings → Prompts.
+
 ## Alerts
 
 An **alert** is raised once per drifted run and score or feature, and once per scheduled run whose

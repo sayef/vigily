@@ -901,6 +901,8 @@ mod tests {
             prompt: None,
             prompt_versions: None,
             prompt_drift: None,
+            trend: None,
+            change_point: None,
         };
         assert!(raise_alert(&rs, mk("x")).await.unwrap().is_some());
         assert!(raise_alert(&rs, mk("x")).await.unwrap().is_none());
@@ -990,6 +992,8 @@ mod tests {
             prompt: None,
             prompt_versions: None,
             prompt_drift: None,
+            trend: None,
+            change_point: None,
         }
     }
 

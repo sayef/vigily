@@ -1,0 +1,114 @@
+{
+  "score": "score",
+  "higher_is_better": true,
+  "reference": "first_window",
+  "baseline_runs": [
+    "run-000",
+    "run-001",
+    "run-002",
+    "run-003",
+    "run-004",
+    "run-005",
+    "run-006"
+  ],
+  "target": 0.7999,
+  "sigma": 0.005,
+  "min_effect": 0.02,
+  "allowance": 0.01,
+  "limit": 0.025,
+  "points": [
+    {
+      "run_id": "run-007",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-008",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-009",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-010",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-011",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-012",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-013",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-014",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-015",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-016",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-017",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-018",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-019",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-020",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-021",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-022",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-023",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-024",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-025",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-026",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-027",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-028",
+      "statistic": 0.0
+    },
+    {
+      "run_id": "run-029",
+      "statistic": 0.0
+    }
+  ],
+  "shifts": []
+}

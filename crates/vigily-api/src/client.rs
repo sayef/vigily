@@ -32,7 +32,10 @@ use crate::notifications::{
     Channel, ChannelDeleted, ChannelPatch, Channels, Deliveries, NewChannel, Rules, RulesUpdate,
     TestResult,
 };
-use crate::prompt_drift::{Calibration, DiffQuery, PromptDrift, PromptDrifts, PromptSettings};
+use crate::prompt_drift::{
+    Calibration, DiffQuery, EmbeddingsStatus, PromptDrift, PromptDrifts, PromptSettings,
+    PromptTrends, SemanticCalibration,
+};
 use crate::prompts::{
     LinksQuery, NewPromptVersion, Prompt, PromptDeleted, PromptEvents, PromptLinks, PromptQuery,
     PromptVersion, PromptVersions, Prompts, PromptsQuery, SetLabel,
@@ -866,6 +869,11 @@ impl Client {
         self.get(&format!("/prompts/{}/drift", seg(name))).await
     }
 
+    /// `GET prompts/{name}/trends`: slow drift of each prompt suite's scores across versions.
+    pub async fn prompt_trends(&self, name: &str) -> Result<PromptTrends> {
+        self.get(&format!("/prompts/{}/trends", seg(name))).await
+    }
+
     /// `GET prompts/{name}/calibration`: the text distance of each step of the history.
     pub async fn prompt_calibration(&self, name: &str) -> Result<Calibration> {
         self.get(&format!("/prompts/{}/calibration", seg(name)))
@@ -884,6 +892,20 @@ impl Client {
             None => format!("/prompts/{}/outputs", seg(name)),
         };
         self.get(&path).await
+    }
+    /// `GET prompts/settings/embeddings`: the embeddings provider, its key's state, the
+    /// model's calibration and the vector cache.
+    pub async fn embeddings_status(&self) -> Result<EmbeddingsStatus> {
+        self.get("/prompts/settings/embeddings").await
+    }
+
+    /// `POST prompts/settings/embeddings/calibrate`: calibrates the model again (admin).
+    pub async fn calibrate_embeddings(&self) -> Result<SemanticCalibration> {
+        self.post(
+            "/prompts/settings/embeddings/calibrate",
+            &serde_json::json!({}),
+        )
+        .await
     }
 
     /// `GET prompts/settings`: drift thresholds, watched labels and alert settings.

@@ -176,8 +176,14 @@ fn prompts_keep_their_wire_shape() {
 
 #[test]
 fn prompt_drift_keeps_its_wire_shape() {
-    use vigily_api::prompt_drift::{Calibration, PromptDrift, PromptDrifts, PromptSettings};
+    use vigily_api::prompt_drift::{
+        Calibration, EmbeddingsStatus, PromptDrift, PromptDrifts, PromptSettings, PromptTrends,
+    };
     same::<PromptDrift>("prompt_drift");
+    same::<PromptDrift>("prompt_drift_semantic");
+    same::<EmbeddingsStatus>("prompt_embeddings");
+    same::<PromptTrends>("prompt_trends");
+    same::<Vec<evals::Alert>>("alerts_trend");
     same::<PromptDrift>("prompt_drift_behaviour");
     same::<PromptDrift>("prompt_drift_traces");
     same::<vigily_api::prompt_drift::PromptOutputs>("prompt_outputs");

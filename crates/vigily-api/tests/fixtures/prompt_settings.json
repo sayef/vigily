@@ -16,6 +16,16 @@
   "window": 7,
   "trace_window_days": 7,
   "min_traces": 50,
+  "embeddings": {
+    "provider": "openai-compatible",
+    "url": "http://127.0.0.1:8080",
+    "model": "example-embed",
+    "thresholds": {
+      "minor": 0.12,
+      "moderate": 0.21,
+      "major": 0.38
+    }
+  },
   "prompts": {
     "support/answer": {
       "thresholds": {
@@ -31,7 +41,8 @@
       "notify_on": [],
       "schedules": [
         "nightly-support"
-      ]
+      ],
+      "semantic": false
     }
   },
   "updated_at": 1796511804000000,

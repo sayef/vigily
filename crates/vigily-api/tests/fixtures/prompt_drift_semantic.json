@@ -1,0 +1,67 @@
+{
+  "name": "support/answer",
+  "from": 7,
+  "to": 8,
+  "pair": "previous",
+  "level": "moderate",
+  "checks": [
+    {
+      "check": "structural",
+      "level": "unchanged",
+      "findings": []
+    },
+    {
+      "check": "text",
+      "level": "moderate",
+      "token_distance": 0.1912,
+      "changed_lines": 2,
+      "message": "system",
+      "messages": [
+        {
+          "message": "system",
+          "level": "moderate",
+          "token_distance": 0.1912,
+          "changed_lines": 2
+        }
+      ]
+    },
+    {
+      "check": "parameters",
+      "level": "unchanged",
+      "findings": []
+    },
+    {
+      "check": "semantic",
+      "level": "minor",
+      "max_distance": 0.1803,
+      "mean_distance": 0.0712,
+      "model": "example-embed",
+      "model_digest": "a7a6529934f5c5b1",
+      "calibrated": true,
+      "thresholds": {
+        "minor": 0.0611,
+        "moderate": 0.2034,
+        "major": 0.4127
+      },
+      "thresholds_from": "calibration",
+      "chunks_from": 3,
+      "chunks_to": 3,
+      "unmatched": 0,
+      "chunks": [
+        {
+          "from": "system ¶2",
+          "to": "system ¶2",
+          "distance": 0.1803,
+          "words": 34
+        }
+      ]
+    }
+  ],
+  "summary": "support/answer v7 → v8 (previous version): moderate change; system message rewritten: 19 % of its words changed; not evaluated yet.",
+  "explanation": [
+    "System message rewritten: 19 % of its words changed.",
+    "Meaning moved (mean distance 0.07, largest 0.18, most in system ¶2, by example-embed)."
+  ],
+  "computed_at": 1796511804000000,
+  "config_digest": "aafdeb9e4de4c43b"
+}

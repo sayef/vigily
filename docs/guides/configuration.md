@@ -157,7 +157,10 @@ prompt = "support/answer"                # optional: also started once per new v
 webhook = "https://hooks.example.com/vigily"   # deprecated: a read-only webhook channel
 
 [network]
-allow_private_networks = false           # server mode: allow webhooks and connectors to internal addresses
+allow_private_networks = false           # server mode: allow webhooks, connectors and the embeddings provider at internal addresses
+
+[prompts]
+embedding_cache = 20000                  # vectors the semantic prompt check keeps, least recently used out first
 
 [drift]
 alpha = 0.01                             # each score's own p-value must be below this
@@ -191,14 +194,19 @@ webhook --default`), and remove the line. [Alert notifications](notifications.md
 and routing rules.
 
 `[network] allow_private_networks`: an engine in server mode resolves each Slack, Teams,
-Discord and webhook target, and each connector's host, and refuses to connect when it points at a loopback, private (10/8,
+Discord and webhook target, each connector's host and the embeddings provider's host, and refuses to connect when it points at a loopback, private (10/8,
 172.16/12, 192.168/16), shared (100.64/10), link-local (169.254/16, fe80::/10) or unique-local
 (fc00::/7) address, so channels made through the API cannot reach the engine's own network. It
 then connects to the addresses it checked and follows no redirects. Set this to `true` when
-alerts go to internal services or a connector reads a self-hosted Langfuse on an internal network.
+alerts go to internal services, a connector reads a self-hosted Langfuse on an internal network, or
+the semantic prompt check uses an embeddings server on the engine's own network.
 A local engine allows any address, and so does `[alerts] webhook`, which only the operator can set.
 The setting was called `[notifications] allow_private_networks` in earlier releases; that name
 still works, and the engine logs a warning asking to move it.
+
+`[prompts] embedding_cache` (100 to 10 000 000, default 20 000) caps the embedding vectors the
+[semantic prompt check](http-api.md#prompt-drift) caches, every model together; above it the least
+recently used go first. The provider itself is set in the prompt settings, not in this file.
 
 See [scheduled evaluations](scheduled-evals.md) for what a schedule may run and how it is contained,
 and [drift methods](drift.md) for what `alpha`, `min_effect` and `q` control.

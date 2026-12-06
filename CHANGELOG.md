@@ -171,9 +171,8 @@ All notable changes to vigily are documented here. The format follows
 - Trace and score imports from Langfuse, off by default (`import.traces`, `import.scores` on a
   connector). Generations that used a prompt (`GET /api/public/v2/observations`, cursor pages of
   1 000; the page-numbered v1 endpoint for self-hosted Langfuse before v3, since Langfuse Cloud
-  removed it on 2026-11-16) become traces with
-  `source: langfuse` and ids `lf_<upstream id>`, linked to the imported prompt version, with model,
-  token usage, latency, Langfuse's cost (`langfuse.cost`), model parameters and metadata. They pass
+  removed it on 2026-11-16) become traces with `source: langfuse` and ids `lf_<upstream id>`,
+  linked to the imported prompt version, with model, token usage, latency, Langfuse's cost (`langfuse.cost`), model parameters and metadata. They pass
   the engine's payload policy like any trace (of `import.project`, else the strictest configured);
   inputs and outputs are not requested unless `import.payloads` is set. Their scores (`GET
   /api/public/v3/scores`, or v2 by page) become trace scores; comments are not imported. Imports
@@ -199,6 +198,60 @@ All notable changes to vigily are documented here. The format follows
   chi-squared, Benjamini–Hochberg) in an `outputs` check; a descriptor that drifted sends one
   `prompt_drift` warning. The prompt settings add `trace_window_days` and `min_traces`, and `GET
   /api/v1/prompts/{name}/outputs` summarises each version's descriptors and scores.
+- The web app's **Prompts** page, under Evaluate, with a red count of prompts whose last verdict is
+  a major change or a regression. The list has a folder tree (a folder menu on phones), the source
+  with a Langfuse badge for imported prompts, the latest version, labels, the last verdict and what
+  links to each prompt, with search and filters for folder, source, verdict and tag kept in the URL.
+- A prompt's page lists its versions with their label moves, static level and behavioural verdict;
+  selecting two (`c` compares them) opens the diff. The Template tab shows chat messages,
+  placeholders and `{{variables}}` with the model and parameters, and the resolved text of imported
+  versions that store it; the Evaluations and traces tab lists prompt suites, linked runs and trace
+  counts per version. Imported prompts are marked read-only and link to their connector.
+- The diff page (`/prompts/{name}/diff?from=&to=`, where prompt change alerts link) sets two
+  versions side by side, one block per message, with removed words struck through and added words
+  underlined; phones get a unified diff. Beside it are the verdict's explanation and each check's
+  level and findings, the model and parameter keys that differ, and per prompt suite every score's
+  Δ, n, test, p, corrected p, rank-biserial r, minimum detectable effect, flipped items, the
+  `insufficient` reason and the segments that changed.
+- Settings → Connectors lists, adds and edits Langfuse connectors: secrets are write-only and shown
+  as set or not set, the status shows the last sync, its counts and the next one, "Sync now" runs a
+  sync, the log filters to conflicts, and the webhook URL can be copied with the steps to set it up
+  in Langfuse.
+- Settings → Prompts edits the grading thresholds, watched labels, alert level, behaviour alerts,
+  baselines and per-prompt values (with each prompt's edit history as a guide to its thresholds).
+  A save over a newer version is refused and offers to keep the changes or discard them.
+- `prompt_drift` alerts name the prompt, the versions, the level and verdict, and link to the diff;
+  `connector_failed` alerts link to the connectors. The command palette lists prompts and the new
+  settings pages, and copies the `vigily prompts push` command.
+- `GET /api/v1/prompts` answers `links`: per listed prompt, how many eval runs, other runs, prompt
+  suites and traces link to it. `GET /api/v1/traces` takes `prompt` (`support/answer` or
+  `support/answer@8`), and the Traces page shows it as a filter.
+- A semantic prompt check, off until configured. With an embeddings provider in the prompt
+  settings (`embeddings: {provider: "openai-compatible", url, model}`, any endpoint that speaks
+  the OpenAI embeddings API, hosted or local), prompt verdicts add a `semantic` check: each version
+  is split into messages and paragraphs (long ones into pieces under 200 words), changed chunks are
+  embedded and aligned by cosine similarity, and the check reports the largest and the
+  word-weighted mean distance with a level that counts toward the verdict's. Thresholds come from a
+  per-model calibration on a built-in set of paraphrase and different-instruction pairs, or from
+  the settings; without either, distances come without a level. Vectors are cached by text and
+  model (`[prompts] embedding_cache`, 20 000 by default). A prompt opts out with
+  `prompts.<name>.semantic = false`. The key is the stored secret `embeddings.api_key`; the
+  provider's host passes the `[network]` internal-address check in server mode. A failing provider
+  never fails a push.
+- Slow drift. Each score's per-run means feed a one-sided CUSUM toward worse, against the suite's
+  pinned runs or its first `window` runs (again after each alarm): σ is the reference runs' standard
+  deviation, at least a quarter of the minimum effect; the allowance is half the minimum effect and
+  the limit 5σ. When the newest run crosses the limit and did not drift by its own test, a
+  `behaviour_drift` alert with `trend: true` and the estimated `change_point` goes out once per
+  change, so a series of drops each under the minimum effect no longer slips through. Prompt suites
+  get the same check across versions, and their alerts name the versions at the change point and
+  the alarm. `GET /api/v1/suites/{key}` answers `trends` (the sums, change points and alarms to mark
+  on a chart), `GET /api/v1/prompts/{name}/trends` the same per prompt suite, with a client method
+  for it; webhook documents add `trend` and `change_run`.
+- `GET /api/v1/prompts/settings/embeddings` (the provider, its key's state, the calibration and
+  the cache) and `POST /api/v1/prompts/settings/embeddings/calibrate` (`admin`), with client
+  methods, and `vigily prompts embeddings [--calibrate]`. `vigily prompts diff` shows the semantic
+  row.
 
 ### Deprecated
 
