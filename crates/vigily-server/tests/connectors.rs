@@ -749,6 +749,25 @@ async fn log(app: &App, id: &str, kind: &str) -> Vec<Value> {
     v["entries"].as_array().unwrap().clone()
 }
 
+/// Waits until the mock has seen no new request for 300 ms (at most five seconds) and returns
+/// how many it has seen.
+async fn settled(mock: &Shared) -> usize {
+    let start = Instant::now();
+    let mut seen = mock.lock().unwrap().seen.len();
+    loop {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let now = mock.lock().unwrap().seen.len();
+        if now == seen {
+            return now;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "requests kept coming"
+        );
+        seen = now;
+    }
+}
+
 /// Waits until `check` holds, for at most five seconds.
 async fn until<F: std::future::Future<Output = bool>>(mut check: impl FnMut() -> F) {
     let start = Instant::now();
@@ -1276,8 +1295,9 @@ async fn webhooks_need_a_fresh_valid_signature_and_replays_start_nothing() {
         .iter()
         .all(|s| s.contains("triage")));
 
-    // The same event again (a replay within the window) starts nothing.
-    let seen = mock.lock().unwrap().seen.len();
+    // The same event again (a replay within the window) starts nothing. The prompt is readable
+    // before the webhook's sync has made its last request, so wait for that sync to finish first.
+    let seen = settled(&mock).await;
     let (s, v) = post(vec![("x-langfuse-signature", sig)], body.clone()).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(v["duplicate"], true);
