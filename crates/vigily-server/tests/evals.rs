@@ -329,6 +329,7 @@ async fn schedules_run_retry_capture_output_and_time_out() {
         keep_runs: 200,
         keep_days: 90,
         keep_output: 50,
+        prompt: None,
     };
     let config = Config {
         schedule: vec![
@@ -440,6 +441,7 @@ async fn background_processes_do_not_block_or_survive() {
         keep_runs: 200,
         keep_days: 90,
         keep_output: 50,
+        prompt: None,
     };
     let mut cases = vec![("sleep 30 & echo $!", "10s", ScheduleRunStatus::Succeeded)];
     if cfg!(target_os = "linux") {

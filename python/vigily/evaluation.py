@@ -74,6 +74,7 @@ def evaluate(
     created_at: float | None = None,
     repo: str | None = None,
     prompt: Any = None,
+    segment_by: Iterable[str] = (),
 ) -> EvalResult:
     """Calls ``target`` on every item of ``dataset``, scores each output with every evaluator, and
     records everything in a new eval run.
@@ -86,7 +87,9 @@ def evaluate(
     version the target uses: a :class:`~vigily.prompts.PromptVersion`, ``"name@3"``,
     ``"name@staging"`` or ``"name"`` (``production``, else the newest version), resolved before
     the run starts. The run then belongs to the prompt suite of its experiment, dataset and prompt
-    name, whatever ``target_ref`` says.
+    name, whatever ``target_ref`` says. ``segment_by`` names item metadata keys (such as
+    ``"language"``) by which drift also compares each score per segment, so a regression in one
+    segment is not diluted by the others.
     """
     evaluators = list(evaluators)
     if not evaluators:
@@ -112,7 +115,7 @@ def evaluate(
         target=target_ref,
         created_at=created_at,
     )
-    run["__eval__"] = {
+    meta: dict[str, Any] = {
         "dataset": {
             "name": dataset.name,
             "version": dataset.version,
@@ -122,6 +125,10 @@ def evaluate(
         "evaluators": [e.describe() for e in evaluators],
         "vigily": __version__,
     }
+    segments = [str(k) for k in segment_by]
+    if segments:
+        meta["segment_by"] = segments
+    run["__eval__"] = meta
     if linked is not None:
         run["__prompt__"] = linked._link()
     items = dataset.items

@@ -744,8 +744,8 @@ fn finding_sentence(x: &Finding) -> String {
 }
 
 /// The sentence for a changed message.
-fn message_sentence(m: &MessageChange, text_prompt: bool) -> String {
-    let what = if text_prompt {
+fn message_sentence(m: &MessageChange) -> String {
+    let what = if m.message == "template" {
         "Template".to_string()
     } else {
         let mut s = m.message.clone();
@@ -778,7 +778,7 @@ pub fn pair_text(pair: &str) -> String {
 }
 
 /// The explanation lines of the static checks, largest first.
-fn static_explanation(checks: &[DriftCheck], text_prompt: bool) -> Vec<(DriftLevel, String)> {
+fn static_explanation(checks: &[DriftCheck]) -> Vec<(DriftLevel, String)> {
     let mut lines = Vec::new();
     for c in checks {
         match c {
@@ -788,17 +788,114 @@ fn static_explanation(checks: &[DriftCheck], text_prompt: bool) -> Vec<(DriftLev
             DriftCheck::Parameters(p) => {
                 lines.extend(p.findings.iter().map(|x| (x.level, finding_sentence(x))))
             }
-            DriftCheck::Text(t) => lines.extend(
-                t.messages
-                    .iter()
-                    .map(|m| (m.level, message_sentence(m, text_prompt))),
-            ),
-            DriftCheck::Other => {}
+            DriftCheck::Text(t) => {
+                lines.extend(t.messages.iter().map(|m| (m.level, message_sentence(m))))
+            }
+            DriftCheck::Behaviour(_) | DriftCheck::Other => {}
         }
     }
     // Stable: within a level, structure before text before parameters.
     lines.sort_by_key(|l| std::cmp::Reverse(l.0));
     lines
+}
+
+/// `0.0009`, or `< 0.0001`.
+pub fn p_text(p: f64) -> String {
+    if p < 0.0001 {
+        "< 0.0001".into()
+    } else {
+        format!("= {p:.4}")
+    }
+}
+
+/// The behavioural verdict of several prompt suites: `regressed` if any regressed, else
+/// `improved` if any improved, else `no_change` when every suite says so, else `insufficient`.
+pub fn combine(verdicts: impl IntoIterator<Item = BehaviourVerdict>) -> Option<BehaviourVerdict> {
+    let v: Vec<BehaviourVerdict> = verdicts.into_iter().collect();
+    if v.is_empty() {
+        return None;
+    }
+    Some(if v.contains(&BehaviourVerdict::Regressed) {
+        BehaviourVerdict::Regressed
+    } else if v.contains(&BehaviourVerdict::Improved) {
+        BehaviourVerdict::Improved
+    } else if v.iter().all(|x| *x == BehaviourVerdict::NoChange) {
+        BehaviourVerdict::NoChange
+    } else {
+        BehaviourVerdict::Insufficient
+    })
+}
+
+fn moved(verdict: BehaviourVerdict, delta: f64) -> &'static str {
+    match verdict {
+        BehaviourVerdict::Regressed | BehaviourVerdict::Improved if delta < 0.0 => "fell",
+        BehaviourVerdict::Regressed | BehaviourVerdict::Improved => "rose",
+        _ => "held",
+    }
+}
+
+/// The explanation lines of the behaviour checks: regressions first, then improvements, then
+/// what could not be told.
+fn behaviour_explanation(checks: &[DriftCheck]) -> Vec<String> {
+    let mut regressed = Vec::new();
+    let mut improved = Vec::new();
+    let mut other = Vec::new();
+    for c in checks {
+        let DriftCheck::Behaviour(b) = c else {
+            continue;
+        };
+        for x in &b.scores {
+            let adjusted = x
+                .p_adjusted
+                .map(|p| format!(" (p {} adjusted)", p_text(p)))
+                .unwrap_or_default();
+            let line = format!(
+                "{} {} from {:.3} to {:.3} on {} matched items{adjusted}.",
+                x.score,
+                moved(x.verdict, x.delta),
+                x.from,
+                x.to,
+                x.n
+            );
+            match x.verdict {
+                BehaviourVerdict::Regressed => regressed.push(line),
+                BehaviourVerdict::Improved => improved.push(line),
+                BehaviourVerdict::Insufficient => other.push(format!(
+                    "{}: {}.",
+                    x.score,
+                    x.note
+                        .clone()
+                        .unwrap_or_else(|| "too little evidence to tell".into())
+                )),
+                BehaviourVerdict::NoChange => {}
+            }
+        }
+        for g in &b.segments {
+            let adjusted = g
+                .p_adjusted
+                .map(|p| format!(" (p {} adjusted)", p_text(p)))
+                .unwrap_or_default();
+            let line = format!(
+                "{} {} from {:.3} to {:.3} for {}={} on {} matched items{adjusted}.",
+                g.score,
+                if g.delta < 0.0 { "fell" } else { "rose" },
+                g.from,
+                g.to,
+                g.key,
+                g.value,
+                g.n
+            );
+            match g.verdict {
+                BehaviourVerdict::Regressed => regressed.push(line),
+                _ => improved.push(line),
+            }
+        }
+        if b.verdict == BehaviourVerdict::NoChange {
+            let n = b.scores.iter().map(|x| x.n).max().unwrap_or(0);
+            other.push(format!("No score changed on {n} matched items."));
+        }
+    }
+    regressed.into_iter().chain(improved).chain(other).collect()
 }
 
 /// The one-line summary: `support/answer v7 → v8 (production): major change; variable {{tone}}
@@ -823,20 +920,60 @@ pub fn summary_line(
         DriftLevel::Cosmetic => "cosmetic change only".to_string(),
         l => format!("{} change", l.as_str()),
     };
+    let first_clause = |t: &str| {
+        let first = t.split("; ").next().unwrap_or(t);
+        let mut s = first.trim_end_matches('.').to_string();
+        if let Some(c) = s.get_mut(0..1) {
+            c.make_ascii_lowercase();
+        }
+        s
+    };
     let top = top
         .filter(|_| level > DriftLevel::Cosmetic)
-        .map(|t| {
-            // The first clause of the largest finding.
-            let first = t.split("; ").next().unwrap_or(t);
-            let mut s = first.trim_end_matches('.').to_string();
-            if let Some(c) = s.get_mut(0..1) {
-                c.make_ascii_lowercase();
-            }
-            format!("; {s}")
-        })
+        .map(|t| format!("; {}", first_clause(t)))
         .unwrap_or_default();
-    let tail = behaviour.unwrap_or("not evaluated yet");
+    let tail = behaviour
+        .map(|b| {
+            // Keep score names as they are: only the clause's own period goes.
+            b.split("; ")
+                .next()
+                .unwrap_or(b)
+                .trim_end_matches('.')
+                .to_string()
+        })
+        .unwrap_or_else(|| "not evaluated yet".into());
     format!("{head}: {what}{top}; {tail}.")
+}
+
+/// Recomputes a verdict's level, behavioural verdict, summary and explanation from its checks.
+pub fn finish(d: &mut PromptDrift) {
+    d.level = d
+        .checks
+        .iter()
+        .filter_map(DriftCheck::level)
+        .max()
+        .unwrap_or_default();
+    d.behaviour = combine(d.checks.iter().filter_map(|c| match c {
+        DriftCheck::Behaviour(b) => Some(b.verdict),
+        _ => None,
+    }));
+    let statics = static_explanation(&d.checks);
+    let behaviour = behaviour_explanation(&d.checks);
+    let top = statics.first().map(|l| l.1.as_str());
+    d.summary = summary_line(
+        &d.name,
+        d.from,
+        d.to,
+        &d.pair,
+        d.level,
+        top,
+        behaviour.first().map(String::as_str),
+    );
+    d.explanation = behaviour
+        .into_iter()
+        .chain(statics.into_iter().map(|l| l.1))
+        .take(MAX_EXPLANATION)
+        .collect();
 }
 
 /// The static verdict for versions `a` → `b` of one prompt, as pair `pair`, at `now`.
@@ -847,60 +984,43 @@ pub fn verdict(
     t: &Thresholds,
     now: i64,
 ) -> PromptDrift {
-    let checks = vec![
-        DriftCheck::Structural(structural(a, b)),
-        DriftCheck::Text(text(a, b, t)),
-        DriftCheck::Parameters(parameters(a, b, t)),
-    ];
-    let level = checks
-        .iter()
-        .filter_map(DriftCheck::level)
-        .max()
-        .unwrap_or_default();
-    let lines = static_explanation(
-        &checks,
-        a.kind == PromptKind::Text && b.kind == PromptKind::Text,
-    );
-    let top = lines.first().map(|l| l.1.as_str());
-    PromptDrift {
+    let mut d = PromptDrift {
         name: b.name.clone(),
         from: a.version,
         to: b.version,
         pair: pair.to_string(),
-        level,
+        level: DriftLevel::Unchanged,
         behaviour: None,
-        summary: summary_line(&b.name, a.version, b.version, pair, level, top, None),
-        explanation: lines
-            .into_iter()
-            .take(MAX_EXPLANATION)
-            .map(|l| l.1)
-            .collect(),
-        checks,
+        summary: String::new(),
+        explanation: Vec::new(),
+        checks: vec![
+            DriftCheck::Structural(structural(a, b)),
+            DriftCheck::Text(text(a, b, t)),
+            DriftCheck::Parameters(parameters(a, b, t)),
+        ],
         computed_at: now,
         config_digest: config_digest(t),
         blocks: Vec::new(),
-    }
+    };
+    finish(&mut d);
+    d
 }
 
-/// Rewrites a verdict's summary for another pair name.
+/// The verdict under another pair name.
 pub fn with_pair(mut d: PromptDrift, pair: &str) -> PromptDrift {
     if d.pair != pair {
-        let behaviour_tail = d
-            .summary
-            .rsplit_once("; ")
-            .map(|(_, t)| t.trim_end_matches('.').to_string());
-        let top = d.explanation.first().cloned();
         d.pair = pair.to_string();
-        d.summary = summary_line(
-            &d.name,
-            d.from,
-            d.to,
-            pair,
-            d.level,
-            top.as_deref(),
-            behaviour_tail.as_deref(),
-        );
+        finish(&mut d);
     }
+    d
+}
+
+/// The verdict with `checks` as its behavioural evidence (replacing any it had).
+pub fn with_behaviour(mut d: PromptDrift, checks: Vec<BehaviourCheck>) -> PromptDrift {
+    d.checks.retain(|c| !matches!(c, DriftCheck::Behaviour(_)));
+    d.checks
+        .extend(checks.into_iter().map(DriftCheck::Behaviour));
+    finish(&mut d);
     d
 }
 
@@ -1281,12 +1401,25 @@ pub async fn compare_cached(
     t: &Thresholds,
 ) -> Result<PromptDrift> {
     let digest = config_digest(t);
-    if let Some(d) = cached(rs, &b.name, a.version, b.version).await? {
+    let old = cached(rs, &b.name, a.version, b.version).await?;
+    if let Some(d) = &old {
         if d.config_digest == digest {
-            return Ok(with_pair(d, pair));
+            return Ok(with_pair(d.clone(), pair));
         }
     }
-    let d = verdict(a, b, pair, t, crate::store::now_micros());
+    let mut d = verdict(a, b, pair, t, crate::store::now_micros());
+    // New thresholds change the static checks only: the evaluations stay.
+    let kept: Vec<BehaviourCheck> = old
+        .into_iter()
+        .flat_map(|o| o.checks)
+        .filter_map(|c| match c {
+            DriftCheck::Behaviour(b) => Some(b),
+            _ => None,
+        })
+        .collect();
+    if !kept.is_empty() {
+        d = with_behaviour(d, kept);
+    }
     store(rs, &d).await?;
     Ok(d)
 }

@@ -117,6 +117,8 @@ pub struct AppState {
     pub(crate) rules_lock: tokio::sync::Mutex<()>,
     /// Serialises changes to the prompt registry (read the head, write versions and the head).
     pub(crate) prompts_lock: tokio::sync::Mutex<()>,
+    /// This state, for work that outlives a borrowed reference (linked schedules).
+    me: std::sync::OnceLock<std::sync::Weak<AppState>>,
     /// One lock per connector, so its syncs (polling, manual, webhooks) never overlap.
     pub(crate) connector_syncs: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Retries and timeouts of connector syncs.
@@ -177,7 +179,7 @@ impl AppState {
         config: config::Config,
         opts: EngineOptions,
     ) -> Arc<Self> {
-        Arc::new(Self {
+        let state = Arc::new(Self {
             catalog: Catalog::new(store),
             records,
             config,
@@ -207,7 +209,15 @@ impl AppState {
             local_token_file: parking_lot::RwLock::new(None),
             engine_file: parking_lot::RwLock::new(None),
             version: env!("CARGO_PKG_VERSION"),
-        })
+            me: std::sync::OnceLock::new(),
+        });
+        let _ = state.me.set(Arc::downgrade(&state));
+        state
+    }
+
+    /// This state as an `Arc`, while the engine runs.
+    pub(crate) fn arc(&self) -> Option<Arc<AppState>> {
+        self.me.get().and_then(std::sync::Weak::upgrade)
     }
 }
 

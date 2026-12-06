@@ -13,6 +13,7 @@
     "improved"
   ],
   "cumulative_days": 30,
+  "window": 7,
   "prompts": {
     "support/answer": {
       "thresholds": {
@@ -25,7 +26,10 @@
         "staging"
       ],
       "alert_level": "major",
-      "notify_on": []
+      "notify_on": [],
+      "schedules": [
+        "nightly-support"
+      ]
     }
   },
   "updated_at": 1796511804000000,

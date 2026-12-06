@@ -580,6 +580,28 @@ async fn diff(
                 p.level.as_str().into(),
                 clip(&findings_text(&p.findings), 80),
             ]),
+            DriftCheck::Behaviour(b) => rows.push(vec![
+                "behaviour".into(),
+                b.verdict.as_str().into(),
+                clip(
+                    &format!(
+                        "{}: {}",
+                        b.dataset.as_deref().unwrap_or("prompt suite"),
+                        b.scores
+                            .iter()
+                            .map(|x| format!(
+                                "{} {:.3} → {:.3} ({})",
+                                x.score,
+                                x.from,
+                                x.to,
+                                x.verdict.as_str()
+                            ))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                    80,
+                ),
+            ]),
             DriftCheck::Other => {}
         }
     }

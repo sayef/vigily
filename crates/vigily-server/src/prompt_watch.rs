@@ -7,19 +7,55 @@
 //! for `moderate`, critical for `major`. Its dedupe key `prompt/{name}/{from}->{to}/static` keeps a
 //! label moved back and forth from sending the same alert twice. Template text never goes into an
 //! alert; receivers fetch the diff with a token.
+//!
+//! **Linked schedules.** A prompt's linked schedules (its settings' `schedules`, and every
+//! configured schedule whose `prompt` names it) start once per version, with
+//! `VIGILY_PROMPT=name@N`, when version N is created or a watched label moves to it. While they
+//! run, the static alert is held (`prp/{name}/{from}-{to}`); the monitor drops it when the
+//! behavioural verdict on the version arrives first, and sends it once the runs ended without one
+//! (or after a day).
+//!
+//! **Behaviour.** Each monitor tick compares the versions evaluated in a prompt suite (see
+//! [`vigily_core::prompt_behaviour`]): each against the evaluated version before it, and the
+//! newest against a watched label's version. A `regressed` score, or segment, sends a
+//! `prompt_drift` alert, critical when |Δ| is at least twice its minimum effect, deduplicated as
+//! `prompt/{name}/{from}->{to}/behaviour/{score}` (`{score}@{key}={value}` for a segment).
+//! `improved`, `no_change` and `insufficient` alert only when listed in `notify_on`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
-use vigily_api::evals::{Alert, AlertKind, Severity};
-use vigily_api::prompts::{PromptQuery, PromptVersion};
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use vigily_api::evals::{Alert, AlertKind, ScheduleRunStatus, Severity};
+use vigily_api::prompts::{PromptQuery, PromptVersion, PromptsQuery};
 use vigily_core::prompt_drift::{
-    self, DriftLevel, DriftSummary, PromptAlert, PromptDrift, VersionPair, CUMULATIVE_LABEL,
-    PAIR_CUMULATIVE, PAIR_PREVIOUS,
+    self, BehaviourVerdict, DriftCheck, DriftLevel, DriftSummary, EffectiveSettings, PromptAlert,
+    PromptDrift, VersionPair, CUMULATIVE_LABEL, PAIR_CUMULATIVE, PAIR_PREVIOUS, PROMPT_ENV,
 };
 use vigily_core::prompts::{self, Change};
-use vigily_core::{now_micros, RunStatus};
+use vigily_core::{evals, now_micros, prompt_behaviour, RecordStore, RunStatus};
 
+use crate::config::ScheduleConfig;
 use crate::AppState;
+
+/// How long a static alert waits for linked schedules at most.
+pub const HOLD: i64 = 24 * 3_600_000_000;
+
+fn esc(name: &str) -> String {
+    name.replace('/', "%2F")
+}
+
+/// A static alert held while linked schedules run.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Held {
+    pub alert: Alert,
+    /// The version the alert is about.
+    pub to: u32,
+    /// (schedule, schedule run id) started for it.
+    pub runs: Vec<(String, String)>,
+    /// UTC microseconds after which it is sent whatever happened.
+    pub due: i64,
+}
 
 /// The explanation lines an alert carries.
 pub const ALERT_LINES: usize = 3;
@@ -126,6 +162,8 @@ async fn check(state: &AppState, c: &Change) -> vigily_core::Result<Vec<PromptDr
         return Ok(Vec::new());
     }
     let events = prompts::events(rs, name).await?;
+    // Runs logged just before the push count as evaluated.
+    state.catalog.refresh().await?;
     let evaluated = evaluated(state, name);
     let then = now_micros() - i64::from(eff.cumulative_days) * 86_400_000_000;
     let production_then = prompt_drift::label_at(&events, CUMULATIVE_LABEL, then);
@@ -158,10 +196,294 @@ async fn check(state: &AppState, c: &Change) -> vigily_core::Result<Vec<PromptDr
             .cloned()
             .expect("at least one pair");
         prompt_drift::put_summary(rs, name, &DriftSummary::from(&top)).await?;
+        let started = start_linked(state, name, t.to, &eff).await?;
         if top.level >= eff.alert_level && top.level > DriftLevel::Unchanged {
-            crate::monitor::notify(state, static_alert(&top)).await;
+            let alert = static_alert(&top);
+            if behaviour_known(rs, name, t.to).await? {
+                // The evaluations already spoke: a static alert would only repeat less.
+                tracing::info!(prompt = %name, version = t.to, "static prompt alert suppressed");
+            } else if started.is_empty() {
+                crate::monitor::notify(state, alert).await;
+            } else {
+                hold(
+                    rs,
+                    &Held {
+                        alert,
+                        to: t.to,
+                        runs: started,
+                        due: now_micros() + HOLD,
+                    },
+                    top.from,
+                )
+                .await?;
+            }
         }
         out.extend(verdicts);
     }
     Ok(out)
+}
+
+/// The schedules linked to prompt `name`: those its settings name and those whose configuration
+/// names it, each once, in configuration order.
+pub fn linked_schedules(
+    state: &AppState,
+    name: &str,
+    eff: &EffectiveSettings,
+) -> Vec<ScheduleConfig> {
+    state
+        .config
+        .schedule
+        .iter()
+        .filter(|c| c.prompt.as_deref() == Some(name) || eff.schedules.contains(&c.name))
+        .cloned()
+        .collect()
+}
+
+/// Starts the linked schedules once for version `to`, with `VIGILY_PROMPT=name@to`. A schedule
+/// that is running now is not started again. Returns the runs started for the version, now or at
+/// an earlier change.
+async fn start_linked(
+    state: &AppState,
+    name: &str,
+    to: u32,
+    eff: &EffectiveSettings,
+) -> vigily_core::Result<Vec<(String, String)>> {
+    let linked = linked_schedules(state, name, eff);
+    let Some(arc) = state.arc().filter(|_| !linked.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let rs = &*state.records;
+    let marker = format!("prl/{}/{to:010}", esc(name));
+    if let Some(m) = rs.get(&marker).await? {
+        // Started for this version before: the same runs hold its alerts.
+        return Ok(serde_json::from_value(m["runs"].clone()).unwrap_or_default());
+    }
+    let mut started = Vec::new();
+    for mut cfg in linked {
+        let running = evals::schedule_runs(rs, &cfg.name)
+            .await?
+            .iter()
+            .any(|r| r.status == ScheduleRunStatus::Running);
+        if running || !cfg.enabled {
+            tracing::info!(schedule = %cfg.name, prompt = %name, "linked schedule not started: running or disabled");
+            continue;
+        }
+        cfg.env
+            .insert(PROMPT_ENV.to_string(), format!("{name}@{to}"));
+        let run = crate::scheduler::start_now(arc.clone(), cfg.clone()).await;
+        started.push((cfg.name, run.id));
+    }
+    rs.put(vec![(
+        marker,
+        serde_json::json!({"at": now_micros(), "runs": started}),
+    )])
+    .await?;
+    rs.flush().await?;
+    Ok(started)
+}
+
+/// Whether any verdict on version `to` carries behavioural evidence.
+async fn behaviour_known(rs: &dyn RecordStore, name: &str, to: u32) -> vigily_core::Result<bool> {
+    Ok(prompt_drift::all_cached(rs, name)
+        .await?
+        .iter()
+        .any(|d| d.to == to && d.behaviour.is_some()))
+}
+
+async fn hold(rs: &dyn RecordStore, h: &Held, from: u32) -> vigily_core::Result<()> {
+    let name = h.alert.prompt.clone().unwrap_or_default();
+    let key = format!("prp/{}/{from:010}-{:010}", esc(&name), h.to);
+    let v = serde_json::to_value(h).map_err(|e| vigily_core::Error::Storage(e.to_string()))?;
+    rs.put(vec![(key, v)]).await?;
+    rs.flush().await
+}
+
+/// The alerts of a verdict's behavioural evidence (see the module documentation).
+pub fn behaviour_alerts(d: &PromptDrift, notify_on: &[BehaviourVerdict]) -> Vec<Alert> {
+    let wanted = |v: BehaviourVerdict| v == BehaviourVerdict::Regressed || notify_on.contains(&v);
+    let mut out = Vec::new();
+    let mut alert =
+        |what: String, key: String, verdict: BehaviourVerdict, critical: bool, line: String| {
+            let mut a = static_alert(d);
+            a.severity = if critical && verdict == BehaviourVerdict::Regressed {
+                Severity::Critical
+            } else {
+                Severity::Warning
+            };
+            a.title = format!("{} v{}: {what} against {}", d.name, d.to, against(d));
+            a.detail = line;
+            a.dedupe = format!("prompt/{}/{}->{}/behaviour/{key}", d.name, d.from, d.to);
+            if let Some(p) = a.prompt_drift.as_mut() {
+                p.behaviour = Some(verdict);
+            }
+            out.push(a);
+        };
+    for c in &d.checks {
+        let DriftCheck::Behaviour(b) = c else {
+            continue;
+        };
+        for x in b.scores.iter().filter(|x| wanted(x.verdict)) {
+            let verb = match x.verdict {
+                BehaviourVerdict::Regressed => format!("{} fell", x.score),
+                BehaviourVerdict::Improved => format!("{} rose", x.score),
+                BehaviourVerdict::NoChange => format!("{} held", x.score),
+                BehaviourVerdict::Insufficient => format!("{} could not be judged", x.score),
+            };
+            let line = match x.verdict {
+                BehaviourVerdict::Insufficient => {
+                    format!("{}: {}.", x.score, x.note.clone().unwrap_or_default())
+                }
+                _ => format!(
+                    "{} went from {:.3} to {:.3} on {} matched items (p {} adjusted, r = {:.2}); \
+                     {} items that passed before fail now.",
+                    x.score,
+                    x.from,
+                    x.to,
+                    x.n,
+                    x.p_adjusted
+                        .map_or_else(|| "n/a".into(), prompt_drift::p_text),
+                    x.rank_biserial.unwrap_or(0.0),
+                    x.regressions
+                ),
+            };
+            alert(
+                verb,
+                x.score.clone(),
+                x.verdict,
+                x.delta.abs() >= 2.0 * x.min_effect,
+                line,
+            );
+        }
+        for g in b.segments.iter().filter(|g| wanted(g.verdict)) {
+            let min = b
+                .scores
+                .iter()
+                .find(|x| x.score == g.score)
+                .map_or(f64::INFINITY, |x| x.min_effect);
+            let verb = if g.delta < 0.0 { "fell" } else { "rose" };
+            let line = format!(
+                "For {}={}, {} went from {:.3} to {:.3} on {} matched items (p {} adjusted).",
+                g.key,
+                g.value,
+                g.score,
+                g.from,
+                g.to,
+                g.n,
+                g.p_adjusted
+                    .map_or_else(|| "n/a".into(), prompt_drift::p_text),
+            );
+            alert(
+                format!("{} {verb} for {}={}", g.score, g.key, g.value),
+                format!("{}@{}={}", g.score, g.key, g.value),
+                g.verdict,
+                g.delta.abs() >= 2.0 * min,
+                line,
+            );
+        }
+    }
+    out
+}
+
+/// One monitor tick for prompts: behavioural verdicts of newly evaluated versions, then held
+/// static alerts. Returns the number of new alerts; failures are logged.
+pub async fn tick(state: &AppState, seen: &Mutex<HashMap<String, String>>) -> usize {
+    let mut raised = 0;
+    match behaviour_tick(state, seen).await {
+        Ok(n) => raised += n,
+        Err(e) => tracing::warn!(error = %e, "prompt behaviour check failed"),
+    }
+    match held_tick(state).await {
+        Ok(n) => raised += n,
+        Err(e) => tracing::warn!(error = %e, "held prompt alerts check failed"),
+    }
+    raised
+}
+
+async fn behaviour_tick(
+    state: &AppState,
+    seen: &Mutex<HashMap<String, String>>,
+) -> vigily_core::Result<usize> {
+    let rs = &*state.records;
+    let snap = state.catalog.snapshot();
+    let settings = prompt_drift::settings(rs).await?;
+    let cfg = crate::monitor::drift_config(state);
+    let mut raised = 0;
+    for p in prompts::prompts(rs, &PromptsQuery::default()).await? {
+        let sig = prompt_behaviour::signature(&snap, &p.name);
+        if sig.is_empty() || seen.lock().get(&p.name) == Some(&sig) {
+            continue;
+        }
+        let eff = settings.effective(&p.name);
+        let label_versions: Vec<u32> = eff
+            .watched_labels
+            .iter()
+            .filter_map(|l| p.labels.get(l).copied())
+            .collect();
+        let mut newest: Option<PromptDrift> = None;
+        for (from, to) in prompt_behaviour::evaluated_pairs(&snap, &p.name, &label_versions) {
+            if to > p.latest_version || from > p.latest_version {
+                continue;
+            }
+            let checks =
+                prompt_behaviour::behaviour(rs, &snap, &p.name, from, to, &cfg, eff.window).await?;
+            if checks.is_empty() {
+                continue;
+            }
+            let (a, b) = (
+                version(state, &p.name, from).await?,
+                version(state, &p.name, to).await?,
+            );
+            let pair = prompt_drift::pair_name(&p, from, to, &eff.watched_labels);
+            let d = prompt_drift::compare_cached(rs, &a, &b, &pair, &eff.thresholds).await?;
+            let d = prompt_drift::with_behaviour(d, checks);
+            prompt_drift::store(rs, &d).await?;
+            for alert in behaviour_alerts(&d, &eff.notify_on) {
+                raised += crate::monitor::notify(state, alert).await as usize;
+            }
+            if newest.as_ref().is_none_or(|n| d.to >= n.to) {
+                newest = Some(d);
+            }
+        }
+        if let Some(d) = newest {
+            let current = prompt_drift::summary(rs, &p.name).await?;
+            if current.is_none_or(|c| d.to >= c.to) {
+                prompt_drift::put_summary(rs, &p.name, &DriftSummary::from(&d)).await?;
+            }
+        }
+        seen.lock().insert(p.name.clone(), sig);
+    }
+    Ok(raised)
+}
+
+async fn held_tick(state: &AppState) -> vigily_core::Result<usize> {
+    let rs = &*state.records;
+    let mut raised = 0;
+    for (key, v) in rs.scan("prp/").await? {
+        let Ok(h) = serde_json::from_value::<Held>(v) else {
+            rs.delete(vec![key]).await?;
+            continue;
+        };
+        let name = h.alert.prompt.clone().unwrap_or_default();
+        if behaviour_known(rs, &name, h.to).await? {
+            tracing::info!(prompt = %name, version = h.to, "held static prompt alert suppressed by the evaluation");
+            rs.delete(vec![key]).await?;
+            continue;
+        }
+        let mut ended = true;
+        for (schedule, id) in &h.runs {
+            let runs = evals::schedule_runs(rs, schedule).await?;
+            if runs
+                .iter()
+                .any(|r| &r.id == id && r.status == ScheduleRunStatus::Running)
+            {
+                ended = false;
+            }
+        }
+        if ended || now_micros() >= h.due {
+            raised += crate::monitor::notify(state, h.alert.clone()).await as usize;
+            rs.delete(vec![key]).await?;
+        }
+    }
+    rs.flush().await?;
+    Ok(raised)
 }

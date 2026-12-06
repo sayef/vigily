@@ -1,0 +1,95 @@
+{
+  "name": "demo/support-answer",
+  "from": 2,
+  "to": 3,
+  "pair": "previous",
+  "level": "moderate",
+  "behaviour": "regressed",
+  "checks": [
+    {
+      "check": "structural",
+      "level": "moderate",
+      "findings": [
+        {
+          "what": "format_phrase_added",
+          "level": "moderate",
+          "detail": "respond in json"
+        }
+      ]
+    },
+    {
+      "check": "text",
+      "level": "moderate",
+      "token_distance": 0.1739,
+      "changed_lines": 2,
+      "message": "system",
+      "messages": [
+        {
+          "message": "system",
+          "level": "moderate",
+          "token_distance": 0.1739,
+          "changed_lines": 2
+        }
+      ]
+    },
+    {
+      "check": "parameters",
+      "level": "unchanged",
+      "findings": []
+    },
+    {
+      "check": "behaviour",
+      "verdict": "regressed",
+      "suite": "7f98ac1ac9b8",
+      "experiment": "prompt-demo",
+      "dataset": "prompt-demo-questions",
+      "from_runs": [
+        "01a2489e90a4771a82f8369c4647469a"
+      ],
+      "to_run": "01a2489e90e87683bbf6cc5525d84f8a",
+      "scores": [
+        {
+          "score": "exact_match",
+          "verdict": "regressed",
+          "from": 0.8375,
+          "to": 0.7975,
+          "delta": -0.04,
+          "n": 400,
+          "higher_is_better": true,
+          "test": "mcnemar mid-p",
+          "p": 7.629394531250003e-06,
+          "p_adjusted": 7.629394531250003e-06,
+          "rank_biserial": -1.0,
+          "mde": 0.02748419376951321,
+          "min_effect": 0.03,
+          "regressions": 16,
+          "fixed": 0
+        }
+      ],
+      "segments": [
+        {
+          "key": "language",
+          "value": "de",
+          "score": "exact_match",
+          "verdict": "regressed",
+          "n": 200,
+          "from": 0.85,
+          "to": 0.77,
+          "delta": -0.08,
+          "p": 7.629394531250003e-06,
+          "p_adjusted": 7.629394531250003e-06,
+          "rank_biserial": -1.0
+        }
+      ]
+    }
+  ],
+  "summary": "demo/support-answer v2 → v3 (previous version): moderate change; an output-format instruction was added: \"respond in json\"; exact_match fell from 0.838 to 0.797 on 400 matched items (p < 0.0001 adjusted).",
+  "explanation": [
+    "exact_match fell from 0.838 to 0.797 on 400 matched items (p < 0.0001 adjusted).",
+    "exact_match fell from 0.850 to 0.770 for language=de on 200 matched items (p < 0.0001 adjusted).",
+    "An output-format instruction was added: \"respond in json\".",
+    "System message rewritten: 17 % of its words changed."
+  ],
+  "computed_at": 1796514681055784,
+  "config_digest": "aafdeb9e4de4c43b"
+}
