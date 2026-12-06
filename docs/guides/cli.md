@@ -216,8 +216,10 @@ vigily rules set rules.toml            # TOML, or JSON for a .json file; - reads
 ```
 
 `show` writes the routing rules with their version and channel names; `set` replaces the rules
-with a file's. When the file has a version and the rules were saved since, nothing is saved and
-the command says so. See [Routing rules](notifications.md#routing-rules).
+with a file's. With no rules yet, `show` writes the version and a commented example, so
+`[[rules]]` tables can be appended to the file. When the file has a version and the rules were
+saved since, nothing is saved and the command says so. See
+[Routing rules](notifications.md#routing-rules).
 
 ## vigily secrets status
 

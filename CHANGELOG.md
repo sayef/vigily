@@ -245,6 +245,8 @@ All notable changes to vigily are documented here. The format follows
   stored, so they survive a restart, and a schedule queues at most one run per prompt however fast
   versions are pushed or imported. Before, such a version was recorded as started with no runs and
   its static alert went out at once.
+- `vigily rules show` with no rules wrote `rules = []`, so appending a `[[rules]]` table made the
+  file invalid. It now leaves the empty list out and writes a commented example.
 - Deleting a prompt also removes what its linked schedules recorded per version, so a prompt
   created again under the same name starts its schedules for its new versions.
 
